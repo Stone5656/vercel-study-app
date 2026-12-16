@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title><%= title %></title>
+    <link rel="stylesheet" href="/css/style.css" />
+    <link rel="stylesheet" href="/chat/chat.css" />
+  </head>
+  <body>
+    <main
+      id="chat-app"
+      class="chat-container"
+      data-chat-enabled="<%= chatEnabled ? 'true' : 'false' %>"
+      data-room-id="<%= roomId %>"
+      data-capacity="<%= capacity %>"
+      data-max-username="<%= maxUsernameLength %>"
+      data-max-comment="<%= maxCommentLength %>"
+    >
+      <header class="chat-header">
+        <div class="chat-header-top">
+          <h1><%= title %></h1>
+          <nav aria-label="ナビゲーション">
+            <a href="/">TOPへ戻る</a>
+          </nav>
+        </div>
+        <div class="chat-meta" aria-live="polite">
+          <span class="chat-badge">ルーム: <strong><%= roomId %></strong></span>
+          <span class="chat-badge">
+            状態:
+            <strong id="chat-connection-state"><%= chatEnabled ? '未接続' : '停止中' %></strong>
+          </span>
+          <span class="chat-badge">
+            参加人数:
+            <strong id="chat-occupancy">- / <%= capacity %></strong>
+          </span>
+        </div>
+      </header>
+
+      <% if (!chatEnabled) { %>
+        <section
+          id="chat-disabled-banner"
+          class="chat-banner chat-banner-error"
+          role="alert"
+        >
+          <p><%= disabledMessage %></p>
+        </section>
+      <% } else { %>
+        <section
+          id="chat-status-banner"
+          class="chat-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></section>
+
+        <section
+          id="chat-degraded-banner"
+          class="chat-banner chat-banner-warning"
+          role="alert"
+          hidden
+        ></section>
+
+        <section class="chat-panel" aria-labelledby="chat-join-heading">
+          <h2 id="chat-join-heading">入室設定</h2>
+          <form id="chat-join-form" class="chat-join-form" novalidate>
+            <label for="chat-username">
+              ユーザー名（1〜<%= maxUsernameLength %>文字）
+            </label>
+            <div class="chat-join-controls">
+              <input
+                id="chat-username"
+                name="username"
+                type="text"
+                maxlength="<%= maxUsernameLength %>"
+                autocomplete="nickname"
+                placeholder="表示名を入力"
+                required
+              />
+              <button id="chat-join-button" type="submit">入室する</button>
+              <button id="chat-retry-button" type="button" hidden>
+                再試行
+              </button>
+              <button id="chat-leave-button" type="button" hidden>
+                退室する
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="chat-panel" aria-labelledby="chat-history-heading">
+          <div class="chat-history-header">
+            <h2 id="chat-history-heading">チャット履歴（最新20件）</h2>
+            <button id="chat-sync-button" type="button" disabled>
+              履歴を再取得
+            </button>
+          </div>
+          <p id="chat-empty-message" class="chat-empty">
+            入室すると最新の履歴が表示されます。
+          </p>
+          <ul id="chat-messages" class="chat-messages" aria-live="polite"></ul>
+        </section>
+
+        <section class="chat-panel" aria-labelledby="chat-send-heading">
+          <h2 id="chat-send-heading">コメント投稿</h2>
+          <form id="chat-send-form" class="chat-send-form" novalidate>
+            <label for="chat-comment">
+              コメント（1〜<%= maxCommentLength %>文字）
+            </label>
+            <textarea
+              id="chat-comment"
+              name="comment"
+              rows="3"
+              maxlength="<%= maxCommentLength %>"
+              placeholder="コメントを入力してください"
+              disabled
+            ></textarea>
+            <div class="chat-send-actions">
+              <span id="chat-delivery-note" class="chat-delivery-note"></span>
+              <button id="chat-send-button" type="submit" disabled>送信</button>
+            </div>
+          </form>
+        </section>
+      <% } %>
+    </main>
+
+    <% if (chatEnabled) { %>
+      <script src="/socket.io/socket.io.js"></script>
+      <script src="/chat/chat.js" defer></script>
+    <% } %>
+  </body>
+</html>

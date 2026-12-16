@@ -5,6 +5,7 @@ import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import { createAiRouter } from './apps/ai/aiRouter.js';
 import { createAiV2Router } from './apps/ai/v2/aiV2Router.js';
+import { createChatRouter } from './apps/chat/chatRouter.js';
 import { requirePool } from './db.js';
 import {
   createTodoRouter,
@@ -18,63 +19,74 @@ type Product = {
   price: number;
 };
 
-const app = express();
+export type CreateAppOptions = {
+  isChatEnabled?: () => boolean;
+};
 
-// V2 must own its guard and 16 KiB parser before shared body parsers run.
-app.use(createAiV2Router());
+export function createApp(options: CreateAppOptions = {}) {
+  const app = express();
 
-app.use(
-  express.urlencoded({
-    extended: true,
-  }),
-);
+  // V2 must own its guard and 16 KiB parser before shared body parsers run.
+  app.use(createAiV2Router());
 
-// AI routes must be mounted before the shared JSON parser so that their
-// dedicated 16 KiB parser can be added without changing the TODO APIs.
-app.use(createAiRouter());
+  app.use(
+    express.urlencoded({
+      extended: true,
+    }),
+  );
 
-app.use(express.json());
+  // AI routes must be mounted before the shared JSON parser so that their
+  // dedicated 16 KiB parser can be added without changing the TODO APIs.
+  app.use(createAiRouter());
 
-app.use(createTodoRouter());
-app.use(createTodoRouterV2());
-app.use(todoJsonErrorHandler);
+  app.use(express.json());
 
-app.use(express.static(path.join(process.cwd(), 'public')));
+  app.use(createTodoRouter());
+  app.use(createTodoRouterV2());
+  app.use(createChatRouter({ isEnabled: options.isChatEnabled }));
+  app.use(todoJsonErrorHandler);
 
-app.set('view engine', 'ejs');
-app.set('views', path.join(process.cwd(), 'views'));
+  app.use(express.static(path.join(process.cwd(), 'public')));
 
-app.get('/', (_req: Request, res: Response): void => {
-  res.render('index', {
-    title: 'Home',
-  });
-});
+  app.set('view engine', 'ejs');
+  app.set('views', path.join(process.cwd(), 'views'));
 
-app.get(
-  '/api/db-check',
-  async (_req: Request, res: Response): Promise<void> => {
-    try {
-      await requirePool().query('SELECT 1 AS connection_test');
-      res.status(200).json({ status: 'ok', database: 'connected' });
-    } catch {
-      res.status(503).json({ status: 'error', database: 'unavailable' });
-    }
-  },
-);
-
-app.get('/db-sample', async (_req: Request, res: Response): Promise<void> => {
-  try {
-    const result = await requirePool().query<Product>(
-      'SELECT id, name, price FROM products ORDER BY id;',
-    );
-    res.render('db-sample', {
-      title: '商品一覧',
-      products: result.rows,
+  app.get('/', (_req: Request, res: Response): void => {
+    res.render('index', {
+      title: 'Home',
     });
-  } catch {
-    res.status(503).send('データベースを利用できません。');
-  }
-});
+  });
+
+  app.get(
+    '/api/db-check',
+    async (_req: Request, res: Response): Promise<void> => {
+      try {
+        await requirePool().query('SELECT 1 AS connection_test');
+        res.status(200).json({ status: 'ok', database: 'connected' });
+      } catch {
+        res.status(503).json({ status: 'error', database: 'unavailable' });
+      }
+    },
+  );
+
+  app.get('/db-sample', async (_req: Request, res: Response): Promise<void> => {
+    try {
+      const result = await requirePool().query<Product>(
+        'SELECT id, name, price FROM products ORDER BY id;',
+      );
+      res.render('db-sample', {
+        title: '商品一覧',
+        products: result.rows,
+      });
+    } catch {
+      res.status(503).send('データベースを利用できません。');
+    }
+  });
+
+  return app;
+}
+
+const app = createApp();
 
 export { app };
 export default app;
