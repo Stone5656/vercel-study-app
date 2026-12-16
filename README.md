@@ -115,12 +115,12 @@ Productionでは`VERCEL_ENV=production`により、`AI_DEMO_ENABLED=true`でも`
 - `CHAT_ADAPTER_DATABASE_URL`: `@socket.io/postgres-adapter`（`LISTEN/NOTIFY`）専用の Direct / Session 対応 PostgreSQL 接続 URL（Neon の PgBouncer トランザクションモード Pooled URL は使用不可。未設定時はローカル限定フォールバックを行わず `ADAPTER_UNAVAILABLE` で停止）
 - `PORT`: 起動ポート（既定 `3000`。複数サーバー起動時は `3000` / `3001` 等に分ける）
 
-### DDL 適用手順（実 Neon 未適用）
+### DDL 適用手順
 
 - `sql/chat/050_create_chat_tables.sql`: `chat_messages` / `chat_room_seats`（`lobby` 固定5スロット `1..5`）を非破壊で作成・カタログ照合します。
 - `sql/chat/051_create_chat_adapter.sql`: `@socket.io/postgres-adapter` 0.5.0 用の `chat_socket_io_attachments` を非破壊で作成・カタログ照合します。
 
-実 Neon への適用は未実施です。適用時は対象 Neon ブランチ・DB を確認のうえ、[`sql/README.md`](sql/README.md) の手順に従って事前カタログ確認と手動承認後に実行してください。
+適用時は対象 Neon ブランチ・DB を確認のうえ、[`sql/README.md`](sql/README.md) の手順に従って事前カタログ確認と手動承認後に実行してください。
 
 ### ローカル起動コマンド（単一・複数サーバー）
 
@@ -145,4 +145,4 @@ env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=true PORT=3001 pnpm dev
 - サーバー単体/結合・静的監査: `pnpm test`（既存103 + チャット15 = 118件）
 - Playwright ブラウザ E2E（チャット）: `pnpm exec playwright test tests/e2e/chat.spec.ts`（4件）
 - 使い捨て PostgreSQL 16 DDL/席管理・2プロセス Adapter 結合: `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-db.test.ts tests/integration/chat-multi-process.test.ts`（7件）
-- 試験結果・未実施項目（実 Neon 手動試験および保護済み Vercel Preview 試験 `TST-33` / `TST-34` は未実施・BLOCKED）は [`docs/chat/06_test_results.md`](docs/chat/06_test_results.md) を参照してください。
+- 利用者による実 Neon 手動確認（2026-12-16 報告・独立再検証なし）: ローカル2サーバー（ポート `3000`/`3001`）で画面表示・ポート間双方向投稿・送信者含む1件表示・再読み込み後の履歴表示・合計5人上限/6人目制限/1人退室後再入室・切断再接続後の履歴復元・Neon 1投稿1行保存・既存 TOP/TODO/AI 動作の成功報告あり。対象 Neon ブランチ/DB名・DDL事前照合ログ・実 Neon 障害系および保護済み Vercel Preview 試験（`TST-33` / `TST-34`）は未確認・BLOCKED です。詳細は [`docs/chat/06_test_results.md`](docs/chat/06_test_results.md) を参照してください。

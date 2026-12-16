@@ -66,14 +66,14 @@ SQL ファイルを GitHub に保存しただけでは SQL は実行されず、
 - `chat/050_create_chat_tables.sql`: チャット履歴用 `public.chat_messages` と固定5席リース管理用 `public.chat_room_seats`（`lobby` の `slot_no` 1〜5）を非破壊で作成・照合します。既存の TOP / TODO / AI テーブルは変更しません。
 - `chat/051_create_chat_adapter.sql`: `@socket.io/postgres-adapter` 0.5.0 用の補助テーブル `public.chat_socket_io_attachments` を非破壊で作成・照合します。
 
-### Neon 確認・適用手順（手動実施・未適用）
+### Neon 確認・適用手順（手動実施）
 
 1. Neon Console で検証用のブランチ・データベース名を確認し、接続文字列や認証情報を文書に残さず対象ラベルと日時だけを記録します。
 2. `chat/050_create_chat_tables.sql` および `chat/051_create_chat_adapter.sql` の冒頭にある読み取り専用 SELECT を先に実行し、既存の同名テーブル・制約・インデックス・デフォルト値に不一致がないことを確認します。不一致があれば自動修復・削除せず停止します。
 3. 差分レビューと明示的な承認後のみ、Neon SQL Editor で `050_create_chat_tables.sql` → `051_create_chat_adapter.sql` の順に手動実行します。
 4. `@socket.io/postgres-adapter` は `LISTEN/NOTIFY` を使うため、Neon のトランザクションモード Pooled URL（`DATABASE_URL`）ではなく、セッション対応の Direct 接続 URL を専用環境変数 `CHAT_ADAPTER_DATABASE_URL` へ設定して検証します。
 
-| SQL ファイル                       | 対象 Neon ブランチ / DB | 実行日時 | 結果                                                             |
-| ---------------------------------- | ----------------------- | -------- | ---------------------------------------------------------------- |
-| `chat/050_create_chat_tables.sql`  | 未適用                  | 未実施   | 使い捨て PostgreSQL 16 コンテナでのみ検証。Neon への適用は未実施 |
-| `chat/051_create_chat_adapter.sql` | 未適用                  | 未実施   | 使い捨て PostgreSQL 16 コンテナでのみ検証。Neon への適用は未実施 |
+| SQL ファイル                       | 対象 Neon ブランチ / DB | 実行日時                                | 結果                                                                                                                                             |
+| ---------------------------------- | ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `chat/050_create_chat_tables.sql`  | 未報告（利用者環境）    | 2026-12-16 15:28 JST 報告（時刻未確認） | 使い捨て PostgreSQL 16 で検証済み。利用者から実 Neon での1投稿1行保存・5席制御の成功報告あり（ブランチ/DB名・DDL照合ログ未報告、独立再検証なし） |
+| `chat/051_create_chat_adapter.sql` | 未報告（利用者環境）    | 2026-12-16 15:28 JST 報告（時刻未確認） | 使い捨て PostgreSQL 16 で検証済み。利用者から3000/3001ポート間双方向配信の成功報告あり（ブランチ/DB名・DDL照合ログ未報告、独立再検証なし）       |
