@@ -12,7 +12,7 @@
 
 | 項目                                       | 記録                                                                                                        |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Branch / base commit                       | `feature/realtime-chat-implementation`（`origin/main` `b54d007` ベース）                                    |
+| Branch / merged commit                     | `main` `0322417`（PR #14 `feature/realtime-chat-implementation` Squash マージ済み / 起点 `b54d007`）        |
 | 実施日時（タイムゾーン）                   | 自動検証: 2026-12-16 13:30〜15:05 JST (`+09:00`) / 利用者手動報告: 2026-12-16 15:28 JST (`+09:00`)          |
 | Node.js / pnpm                             | Node.js `v26.14.0` / pnpm `12.8.1`                                                                          |
 | 導入パッケージ                             | `socket.io@4.8.4`, `@socket.io/postgres-adapter@0.5.0`, `socket.io-client@4.8.4` (devDependencies)          |
@@ -31,6 +31,7 @@
 | 4. Browser E2E (全体回帰)                   | `pnpm exec playwright test --output=/tmp/playwright-test-results`                                       | **59 / 61 PASS**（`todo.spec.ts` / `todo-v2.spec.ts` 2件失敗） | Home / AI V1 / AI V2 / Chat 全59件PASS。TODO E2E 2件はローカル`.env`の外部DB接続待ちでtimeout          |
 | 5. Disposable PostgreSQL 16 (DDL/Seat)      | `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-db.test.ts`            | **4 / 4 PASS**                                                 | 実PostgreSQL 16 でDDL新規・再適用・不一致停止・BIGINT履歴順・5席原子的確保・fencingを検証              |
 | 6. Local 2-Process + Postgres Adapter       | `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-multi-process.test.ts` | **3 / 3 PASS**（残存プロセス0件・一時DB 0件）                  | 独立2Nodeプロセス + 実`@socket.io/postgres-adapter` 0.5.0 + 共有使い捨てPostgreSQL 16                  |
+| 6.5 PR #14 CI Checks                        | `gh pr checks 14`（最新コミット `1ec67e7` / Squash マージ `0322417`）                                   | **2 / 2 PASS**                                                 | `Vercel Preview Comments` / `Vercel – vercel-study-app` ともに成功。`.github/workflows/` は未配置      |
 | 7. Operator Manual (Local 3000/3001 + Neon) | 利用者による手動試験（ポート `3000`/`3001`・ブラウザ・実 Neon）                                         | **報告10項目 PASS（利用者報告）** / 他項目は未確認             | 2026-12-16 15:28 JST 利用者報告。エージェント独立再検証なし。ブランチ/DB名・障害系・21件境界等は未確認 |
 | 8. Protected Vercel Preview                 | 未実施                                                                                                  | **BLOCKED**                                                    | 保護済みPreview環境・Direct Neon接続枠・Function maxDurationの実測アクセスが必要                       |
 
