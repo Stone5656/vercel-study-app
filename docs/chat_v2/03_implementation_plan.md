@@ -35,7 +35,9 @@
   - V2 DDL に5テーブル（`chat_v2_rooms`, `chat_v2_room_slots` 5行固定, `chat_v2_room_seats`, `chat_v2_messages`, `chat_v2_auth_attempts`）と厳格カタログ照合（不一致時はロールバック停止）を実装する。
   - `GET /chat/v2/`（`/chat/v2`）、`GET /api/chat/v2/rooms`、`POST /api/chat/v2/rooms` を実装し、維持時間の未入力・0・61・小数・文字列を拒否する。
   - `chat_v2_room_slots ORDER BY slot_no ASC FOR UPDATE` による原子的5部屋制限（0人ルームもカウント、期限切れ枠の自動回収）と、`scrypt` パスワードハッシュ化・作成者の非自動入室を実装する。
-  - V2 公開ゲート（ローカル専用・Production 絶対停止・Protected Preview 二重確認）を実装する。
+  - `src/app.ts` で `createChatV2Router()` を共通 `express.json()` より前にマウントし、V2 専用 16 KiB JSON パーサが先んじて動作するようにする。
+  - `src/httpServer.ts` の共有 Postgres Adapter 初期化条件を `isV1Enabled() || isV2Enabled()` へ分離し、V1 停止・V2 有効時にも Adapter が起動するようにする。
+  - `chatV2Crypto.ts` に非同期 `crypto.scrypt`（OWASP 強度 `N=131072, r=8, p=1`, `maxmem=256MiB`）と同時実行制限セマフォを実装する。
 - **確認コマンド・期待結果**:
   - `pnpm test` / 使い捨て PG16 `tests/integration/chat-v2-db.test.ts` で、DDL 新規・再適用・不一致停止、維持時間境界、0人開催中カウント、4部屋時同時作成の1件成功・1件 `409`、V1 不変を確認。
 - **切り分けポイント**:
@@ -80,7 +82,8 @@
   - `tests/server/chat-v2-reconnect-expiry.test.ts`, `tests/e2e/chat-v2.spec.ts`（切断・再接続・終了・重複排除追記）
 - **実装内容**:
   - `disconnect` 時は `seat_id` / `rejoin_token_hash` を維持し、世代一致条件で `active_socket_id = NULL` のみ更新する。切断中のクライアント送信 UI を無効化する。
-  - `chat_v2:rejoin({ roomId, rejoinToken })` で同席を再利用しつつトークンをローテートし、`socket_generation` を `+1`、旧 `active_socket_id` へ `chat_v2:session:superseded` を送信して権限失効・切断させる。
+  - `chat_v2:rejoin({ roomId, rejoinToken })` で同席を再利用しつつ30秒1回猶予付きでトークンをローテート（`chat_v2:token:ack` で即消去）し、ack 消失からの復旧と複製タブ時の旧 Socket 強制失効（`chat_v2:session:superseded`＋自動再接続停止）を実装する。
+  - 配信宛先を世代スコープ付きチャンネル（`seat:${seatId}:gen:${socketGeneration}`）に限定し、退出・終了・同ルーム再参加時の旧資格受信と遅延混入を防止する。
   - ローカル期限監視（1〜2秒周期）と講師手動終了エンドポイント（`X-Chat-V2-Admin-Token` 必須、未設定時 503）を実装し、終了後は再入室・履歴・投稿・新着をすべて `ROOM_ENDED` で拒否する。
   - 履歴・ライブ・ack 競合を 10 進 BIGINT ID で upsert・重複排除・最新20件維持する。
 - **確認コマンド・期待結果**:
@@ -99,8 +102,9 @@
   3. プロセス1で入室→切断→プロセス2へ**再接続時の同席再利用**＋トークンローテート＋旧プロセス側 Socket 強制失効
   4. **終了直前の投稿競合**（期限到来または講師手動終了と投稿が同時到達した際、終了後なら保存・配信0件、終了前なら終了前のみ保存し終了後の新着受信禁止）
   5. **旧ルームからの遅延配信遮断**（別プロセスから旧ルームへ遅延送信されたイベントが移動後画面に表示されない）
-  6. Adapter `LISTEN` 切断時の fail-closed（ローカル限定フォールバックなし）→ 10秒 `history:sync` 回復 → 自動復旧
-  7. 既存 V1 `/chat`（V2 の5部屋に数えない）・TOP・TODO V1/V2・AI V1/V2・404 回帰確認
+  6. **V1 停止・V2 有効時の Adapter 動作**（V1 は 503 / `DEMO_DISABLED` のまま、V2 2プロセス間で Postgres Adapter 配信・競合制御が動作）
+  7. Adapter `LISTEN` 切断時の fail-closed（ローカル限定フォールバックなし）→ 10秒 `history:sync` 回復 → 自動復旧
+  8. 既存 V1 `/chat`（V2 の5部屋に数えない）・TOP・TODO V1/V2・AI V1/V2・404 回帰確認
 - **保護済み Vercel Preview 検証計画**:
   1. Vercel Dashboard で Deployment Protection が Preview の HTML（`/chat/v2/`）、HTTP API（`/api/chat/v2/rooms`）、および WebSocket `Upgrade` リクエストを未認証遮断することを確認する。
   2. Node runtime・Fluid Compute・実効 `maxDuration`・Neon Direct 接続枠（`max_connections`）を記録する。

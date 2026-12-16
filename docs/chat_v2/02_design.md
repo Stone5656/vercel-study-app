@@ -98,7 +98,8 @@ flowchart TD
 - `POST /api/chat/v2/rooms`: ルーム作成（公開ゲート → `Content-Type: application/json` → V2 専用 16 KiB JSON パーサ → V2 専用 JSON エラーハンドラ）。
 - `POST /api/chat/v2/admin/rooms/:roomId/end`: 講師手動終了（`CHAT_V2_ADMIN_TOKEN` 認可必須、未設定時は 503 で完全無効）。
 - 静的資産: `express.static(public)` により `/chat_v2/main.js`, `/chat_v2/state.js`, `/chat_v2/api.js`, `/chat_v2/socketClient.js`, `/chat_v2/renderer.js`, `/chat_v2/chat-v2.css` を配信。
-- `src/app.ts` では既存 AI V2・AI V1・`express.json()`・TODO V1/V2・Chat V1 の**後**、かつ `todoJsonErrorHandler` / `express.static` の**前**に `createChatV2Router()` の非 JSON ルートを配置し、V2 の `POST /api/chat/v2/*` は V2 専用 16 KiB JSON パーサで処理して AI V1/V2 や TODO のボディパーサ・404・エラー契約に一切影響しない。
+- `src/app.ts` では `createChatV2Router()` を**共通 `express.json()` より前**（`createAiV2Router()` / `createAiRouter()` と同位置）にマウントする。V2 の `POST /api/chat/v2/*` は V2 専用 16 KiB JSON パーサ（`chatV2JsonParser`）・`Content-Type` 検査・V2 専用 JSON エラーハンドラで完結して処理し、共通 `express.json()`（100 KiB）や TODO/AI のエラー契約へ干渉しない。
+- `src/httpServer.ts` では共有 Postgres Adapter の初期化条件を `isV1Enabled() || isV2Enabled()` へ分離する。これにより **V1 停止・V2 有効** の構成でも Adapter が正常初期化され、V1・V2 双方停止（Production 等）時のみ未初期化（Direct 接続 0）となる。
 
 ## 3. HTTP API・Socket.IO イベント契約（DES-CHAT-V2-002）
 
@@ -117,18 +118,19 @@ flowchart TD
 
 接続は `io('/chat-v2', { transports: ['websocket'] })` のみ。全イベントで plain object・許可キー・型・UTF-8 JSON 16,384 bytes 上限を境界検証する。
 
-| 方向 / イベント                     | Payload                                             | Ack / 挙動                                                                                                                                                                                                                              |
-| ----------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Client `chat_v2:join`               | `{ roomId, username, password }`                    | 成功: `{ ok: true, room, seatNo, seatId, rejoinToken, socketGeneration, messages }`。失敗: `INVALID_PASSWORD`, `RATE_LIMITED`, `ROOM_FULL`, `ROOM_ENDED`, `ROOM_NOT_FOUND`, `VALIDATION_ERROR`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE` |
-| Client `chat_v2:rejoin`             | `{ roomId, rejoinToken }`                           | 成功: `{ ok: true, room, seatNo, seatId, rejoinToken: rotatedToken, socketGeneration, messages }`（同席再利用＋トークン更新＋旧Socket失効）。失敗: `ROOM_ENDED`, `INVALID_TOKEN`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE`               |
-| Client `chat_v2:message:send`       | `{ roomId, comment }`                               | commit 成功後 `{ ok: true, message: ChatV2Message, delivery: 'published' \| 'unconfirmed' }`。失敗: `NOT_JOINED`, `ROOM_ENDED`, `ROOM_MISMATCH`, `VALIDATION_ERROR`, `PAYLOAD_TOO_LARGE`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE`       |
-| Client `chat_v2:history:sync`       | `{ roomId }`                                        | 席・世代・ルーム開催中を DB 検証後に最新20件（昇順）と `occupiedSeats`・`expiresAt` を返却。失敗: `NOT_JOINED`, `ROOM_ENDED`                                                                                                            |
-| Client `chat_v2:leave`              | `{ roomId }`                                        | 明示退出。該当1席を解放し `{ ok: true }`。同ルーム有効席へ `chat_v2:room:status` 通知                                                                                                                                                   |
-| Server `chat_v2:message:new`        | `{ roomId, message: ChatV2Message }`                | DB トランザクションで確定した対象ルームの有効 `active_socket_id` 宛てのみ配信（送信者含む・別ルーム/切断中/期限切れ除外）                                                                                                               |
-| Server `chat_v2:room:status`        | `{ roomId, occupiedSeats, capacity: 5, expiresAt }` | 席数変動時に対象ルームの有効接続へ配信                                                                                                                                                                                                  |
-| Server `chat_v2:room:ended`         | `{ roomId, reason: 'expired' \| 'manual_admin' }`   | ルーム終了時に対象ルームの接続中ソケットへ通知し、サーバー側で退室・権限失効させる                                                                                                                                                      |
-| Server `chat_v2:session:superseded` | `{ roomId, reason: 'RECONNECTED_ELSEWHERE' }`       | 同席トークンで別ソケットが再接続した際に旧ソケットへ通知し即座に権限失効・切断させる                                                                                                                                                    |
-| Server `chat_v2:delivery:degraded`  | `{ roomId, reason: 'ADAPTER_UNAVAILABLE' }`         | Adapter 障害時にローカル接続へ通知し、履歴同期への切替を案内                                                                                                                                                                            |
+| 方向 / イベント                     | Payload                                             | Ack / 挙動                                                                                                                                                                                                                               |
+| ----------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Client `chat_v2:join`               | `{ roomId, username, password }`                    | 成功: `{ ok: true, room, seatNo, seatId, rejoinToken, socketGeneration, messages }`。失敗: `INVALID_PASSWORD`, `RATE_LIMITED`, `ROOM_FULL`, `ROOM_ENDED`, `ROOM_NOT_FOUND`, `VALIDATION_ERROR`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE`  |
+| Client `chat_v2:rejoin`             | `{ roomId, rejoinToken }`                           | 成功: `{ ok: true, room, seatNo, seatId, rejoinToken: rotatedToken, socketGeneration, messages }`（同席再利用＋30秒1回猶予付きトークン更新＋旧Socket失効）。失敗: `ROOM_ENDED`, `INVALID_TOKEN`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE` |
+| Client `chat_v2:token:ack`          | `{ roomId, socketGeneration }`                      | クライアントが新 `rejoinToken` を `sessionStorage` へ保存完了したことを通知し、DB の `previous_rejoin_token_hash` を即座に消去する（冪等）                                                                                               |
+| Client `chat_v2:message:send`       | `{ roomId, comment }`                               | commit 成功後 `{ ok: true, message: ChatV2Message, delivery: 'published' \| 'unconfirmed' }`。失敗: `NOT_JOINED`, `ROOM_ENDED`, `ROOM_MISMATCH`, `VALIDATION_ERROR`, `PAYLOAD_TOO_LARGE`, `ADAPTER_UNAVAILABLE`, `DB_UNAVAILABLE`        |
+| Client `chat_v2:history:sync`       | `{ roomId }`                                        | 席・世代・ルーム開催中を DB 検証後に最新20件（昇順）と `occupiedSeats`・`expiresAt` を返却。失敗: `NOT_JOINED`, `ROOM_ENDED`                                                                                                             |
+| Client `chat_v2:leave`              | `{ roomId }`                                        | 明示退出。該当1席を解放し `{ ok: true }`。同ルーム有効席へ `chat_v2:room:status` 通知                                                                                                                                                    |
+| Server `chat_v2:message:new`        | `{ roomId, message: ChatV2Message }`                | DB トランザクションで確定した対象ルームの有効 `active_socket_id` 宛てのみ配信（送信者含む・別ルーム/切断中/期限切れ除外）                                                                                                                |
+| Server `chat_v2:room:status`        | `{ roomId, occupiedSeats, capacity: 5, expiresAt }` | 席数変動時に対象ルームの有効接続へ配信                                                                                                                                                                                                   |
+| Server `chat_v2:room:ended`         | `{ roomId, reason: 'expired' \| 'manual_admin' }`   | ルーム終了時に対象ルームの接続中ソケットへ通知し、サーバー側で退室・権限失効させる                                                                                                                                                       |
+| Server `chat_v2:session:superseded` | `{ roomId, reason: 'RECONNECTED_ELSEWHERE' }`       | 同席トークンで別ソケットが再接続した際に旧ソケットへ通知し即座に権限失効・切断させる                                                                                                                                                     |
+| Server `chat_v2:delivery:degraded`  | `{ roomId, reason: 'ADAPTER_UNAVAILABLE' }`         | Adapter 障害時にローカル接続へ通知し、履歴同期への切替を案内                                                                                                                                                                             |
 
 `ChatV2Message = { id: string, roomId: string, username: string, comment: string, createdAt: string }`（`id` は正の10進 BIGINT 文字列）。
 
@@ -160,22 +162,24 @@ V1 の `chat_messages` / `chat_room_seats` は変更しない。V2 専用 DDL `s
 
 ### 4.3 `public.chat_v2_room_seats`（各ルーム固定5席テーブル）
 
-| 列名                   | 型            | 制約                                                                                       |
-| ---------------------- | ------------- | ------------------------------------------------------------------------------------------ |
-| `room_id`              | `UUID`        | `NOT NULL REFERENCES public.chat_v2_rooms(id) ON DELETE CASCADE`                           |
-| `seat_no`              | `SMALLINT`    | `NOT NULL CHECK (seat_no >= 1 AND seat_no <= 5)`                                           |
-| `seat_id`              | `UUID`        | nullable（入室中に一意な論理席ID。退出/ルーム終了で `NULL`）                               |
-| `username`             | `TEXT`        | nullable, `char_length(username) BETWEEN 1 AND 30`, not-blank, trimmed CHECK               |
-| `rejoin_token_hash`    | `TEXT`        | nullable（SHA-256 hex 64文字。部分一意インデックス `WHERE rejoin_token_hash IS NOT NULL`） |
-| `active_socket_id`     | `TEXT`        | nullable（現在接続中の Socket.IO ID。切断時は `NULL` にするが `seat_id` とトークンは保持） |
-| `socket_generation`    | `BIGINT`      | `NOT NULL DEFAULT 0`（入室・再接続・退出・終了のたびに単調増加するフェンシング世代番号）   |
-| `claimed_at`           | `TIMESTAMPTZ` | nullable                                                                                   |
-| `last_connected_at`    | `TIMESTAMPTZ` | nullable                                                                                   |
-| `last_disconnected_at` | `TIMESTAMPTZ` | nullable                                                                                   |
+| 列名                         | 型            | 制約                                                                                               |
+| ---------------------------- | ------------- | -------------------------------------------------------------------------------------------------- |
+| `room_id`                    | `UUID`        | `NOT NULL REFERENCES public.chat_v2_rooms(id) ON DELETE CASCADE`                                   |
+| `seat_no`                    | `SMALLINT`    | `NOT NULL CHECK (seat_no >= 1 AND seat_no <= 5)`                                                   |
+| `seat_id`                    | `UUID`        | nullable（入室中に一意な論理席ID。退出/ルーム終了で `NULL`）                                       |
+| `username`                   | `TEXT`        | nullable, `char_length(username) BETWEEN 1 AND 30`, not-blank, trimmed CHECK                       |
+| `rejoin_token_hash`          | `TEXT`        | nullable（現行トークンの SHA-256 hex 64文字。部分一意インデックス）                                |
+| `previous_rejoin_token_hash` | `TEXT`        | nullable（ack 消失復旧用の直前トークン SHA-256 hex。1回復旧・`token:ack`・次操作・30秒経過で消去） |
+| `previous_token_expires_at`  | `TIMESTAMPTZ` | nullable（`previous_rejoin_token_hash` の猶予期限。最長30秒）                                      |
+| `active_socket_id`           | `TEXT`        | nullable（現在接続中の Socket.IO ID。切断時は `NULL` にするが `seat_id` とトークンは保持）         |
+| `socket_generation`          | `BIGINT`      | `NOT NULL DEFAULT 0`（入室・再接続・退出・終了のたびに単調増加するフェンシング世代番号）           |
+| `claimed_at`                 | `TIMESTAMPTZ` | nullable                                                                                           |
+| `last_connected_at`          | `TIMESTAMPTZ` | nullable                                                                                           |
+| `last_disconnected_at`       | `TIMESTAMPTZ` | nullable                                                                                           |
 
 - `PRIMARY KEY (room_id, seat_no)`
-- 整合性 CHECK: `(seat_id IS NULL AND username IS NULL AND rejoin_token_hash IS NULL AND active_socket_id IS NULL AND claimed_at IS NULL) OR (seat_id IS NOT NULL AND username IS NOT NULL AND rejoin_token_hash IS NOT NULL AND claimed_at IS NOT NULL)`（`active_socket_id` は入室中でも切断中は `NULL` を許容する点が V1 と異なる重要設計）
-- 部分一意インデックス: `chat_v2_room_seats_token_uidx ON (rejoin_token_hash) WHERE rejoin_token_hash IS NOT NULL`、`chat_v2_room_seats_socket_uidx ON (active_socket_id) WHERE active_socket_id IS NOT NULL`
+- 整合性 CHECK: `(seat_id IS NULL AND username IS NULL AND rejoin_token_hash IS NULL AND previous_rejoin_token_hash IS NULL AND previous_token_expires_at IS NULL AND active_socket_id IS NULL AND claimed_at IS NULL) OR (seat_id IS NOT NULL AND username IS NOT NULL AND rejoin_token_hash IS NOT NULL AND claimed_at IS NOT NULL AND ((previous_rejoin_token_hash IS NULL AND previous_token_expires_at IS NULL) OR (previous_rejoin_token_hash IS NOT NULL AND previous_token_expires_at IS NOT NULL)))`
+- 部分一意インデックス: `chat_v2_room_seats_token_uidx ON (rejoin_token_hash) WHERE rejoin_token_hash IS NOT NULL`、`chat_v2_room_seats_prev_token_uidx ON (previous_rejoin_token_hash) WHERE previous_rejoin_token_hash IS NOT NULL`、`chat_v2_room_seats_socket_uidx ON (active_socket_id) WHERE active_socket_id IS NOT NULL`
 
 ### 4.4 `public.chat_v2_messages`
 
@@ -223,14 +227,27 @@ V1 の `chat_messages` / `chat_room_seats` は変更しない。V2 専用 DDL `s
 - **永続資格**: `chat_v2_room_seats` の `(room_id, seat_no, seat_id, rejoin_token_hash)`。タブ切断・ブラウザオフライン・Vercel Function タイムアウト切断でも保持され、ルーム終了または明示退出（`chat_v2:leave`）まで解放されない。
 - **一時接続状態**: `active_socket_id` と `socket_generation`。切断時は `WHERE active_socket_id = $socketId AND socket_generation = $gen` の条件付き UPDATE で `active_socket_id = NULL` にするのみ（遅延切断イベントが再接続済みの新ソケットを上書きできない）。
 
-### 6.2 再入室トークンの盗用・重複利用・旧 Socket 権限失効対策
+### 6.2 `scrypt` 非同期実行・`maxmem`・同時実行制限とパスワード試行制限
 
-1. **生成と保管**: `crypto.randomBytes(32).toString('base64url')`（256-bit エントロピー）を発行し、DB には `SHA-256` ダイジェストのみ保存する。ブラウザはタブ固有の `sessionStorage` に保持する（別タブは自動共有されないため 1タブ=1席を維持）。
-2. **再接続時ローテーション**: `chat_v2:rejoin` 成功ごとに新しい 256-bit トークンへ即時ローテートし、`socket_generation` を `+1`、`active_socket_id` を新 `socket.id` へ更新する。
-3. **重複利用・旧 Socket 失効**:
-   - 以前の `active_socket_id` が残っていれば、Postgres Adapter 経由で旧ソケットへ `chat_v2:session:superseded` を通知して切断する。
-   - 旧ソケットが切断前に `chat_v2:message:send` や `chat_v2:history:sync` を送っても、DB トランザクション内の `active_socket_id = $socketId AND socket_generation = $gen` 照合に失敗し即座に `NOT_JOINED` 拒否される。
-   - もし旧トークンが盗用・再送されても、ローテート済みのため `rejoin_token_hash` が一致せず `INVALID_TOKEN` で拒否される。
+1. **`scrypt` 実行制御（`chatV2Crypto.ts`）**:
+   - Node.js 標準の非同期 `crypto.scrypt` を使用し（`scryptSync` 禁止）、OWASP 推奨強度 `N = 131072 (2^17), r = 8, p = 1, keylen = 32`、16バイト乱数ソルト、`maxmem = 256 * 1024 * 1024`（256 MiB）を設定する。
+   - プロセス内セマフォで同時実行数を最大 **2**、待機キュー上限を **8** に制限する。超過時は即座に `503 SERVICE_BUSY` を返し、並行攻撃によるイベントループ遅延やメモリ枯渇を防止する。
+2. **パスワード試行制限（並行回避防止・偽装対策）**:
+   - クライアントが任意に変更できるヘッダやペイロード値は使用せず、サーバー側ネットワーク接続元アドレス（`socket.handshake.address` を正規化しハッシュ化した `ip:<hash>`）と、ルーム全体の総当たり上限キー（`__room_global__`: 5分間に20回失敗でロック）の**二層**で `chat_v2_auth_attempts` を管理する。
+   - `scrypt` 実行前に単一トランザクションで対象2行を `ORDER BY client_key_hash ASC FOR UPDATE` ロックし、5分窓リセット判定のうえ**試行回数を事前加算**する。上限（5回 / ルーム全体20回）を超過した場合は `locked_until = clock_timestamp() + interval '5 minutes'` を記録し `scrypt` を実行せず即座に `RATE_LIMITED` を返す。5回目の失敗時は検証後に `locked_until` を設定し、認証成功時は該当接続元の失敗回数を `0` にリセットする。これにより、同時多発の並行要求でも5回を超える検証通過を完全に防ぐ。
+
+### 6.3 再入室トークンの ack 消失復旧・複製タブ対策・旧 Socket 権限失効
+
+1. **生成と保管**: `crypto.randomBytes(32).toString('base64url')`（256-bit）を発行し、DB には `SHA-256` ダイジェストのみ保存する。ブラウザはタブ固有の `sessionStorage` に保持する。
+2. **ack 消失復旧付きトークンローテーション**:
+   - `chat_v2:rejoin` で現行 `rejoin_token_hash` に一致した場合、新トークン `T2` を発行して `rejoin_token_hash = sha256(T2)` とし、旧トークンハッシュを `previous_rejoin_token_hash` へ最長 **30秒** の猶予付きで退避する。
+   - クライアントが `T2` を `sessionStorage` へ保存完了すると `chat_v2:token:ack({ roomId, socketGeneration })` を送信し、サーバーは即座に `previous_rejoin_token_hash = NULL` へ消去する（後続の `message:send` / `history:sync` 実行時にも自動消去）。
+   - `T2` の ack が通信断で消失した場合、クライアントは保持中の `T1` で再試行する。サーバーは 30 秒以内であれば `previous_rejoin_token_hash` に1回限り一致を認め、新トークン `T3` を発行しつつ `previous_rejoin_token_hash = NULL` へ即消去し、`socket_generation` を `+1` する。これにより ack 消失からの確実な復旧と無制限リプレイ防止を両立する。
+3. **複製タブ・同時再接続・旧 Socket 失効**:
+   - タブ複製で `sessionStorage` がコピーされた場合でも、DB の `chat_v2_room_seats` 行ロック（`FOR UPDATE`）が全プロセス間の同時 `rejoin` を直列化する。
+   - 後着/勝者ソケットは `socket_generation` を `+1` して `active_socket_id` を更新し、以前の `active_socket_id` に対して Postgres Adapter 経由で `chat_v2:session:superseded` を通知して強制切断する。
+   - 旧ソケットが切断前に送った `message:send` / `history:sync` は DB 照合（`active_socket_id` と `socket_generation` 一致）で即座に `NOT_JOINED` 拒否される。
+   - クライアントは `chat_v2:session:superseded` 受信時に `sessionStorage` をクリアし自動再接続を停止することで、複製タブ間の無限再接続ピンポンを防止する。
 4. **1タブ1ルーム制約**: 同一ソケットまたは同一タブが別ルームへ入室する場合、クライアントは旧ルームへ `chat_v2:leave` 送信後に新ルームへ `chat_v2:join` し、サーバー側でも同一 `socket.id` が既に他ルームの `active_socket_id` を持つ場合は先に旧席を解放してから新席を確保する。
 
 ### 6.3 期限切れ・手動終了時の強制遮断
@@ -264,7 +281,7 @@ sequenceDiagram
   end
 ```
 
-- **ルーム分離配信**: 配信宛先は DB から抽出した**対象 `room_id` かつ `active_socket_id IS NOT NULL` の最大5ソケット ID のみ**。他ルームのソケットや切断中ソケットには絶対に届かない。
+- **世代スコープ付きルーム分離配信（競合・同ルーム再参加遅延対策）**: 各ソケットは入室・再入室確定時に Socket.IO 内部の世代スコープ付きチャンネル `seat:${seatId}:gen:${socketGeneration}` へ参加し、退出・終了・世代更新時に即座に離脱する。投稿 commit 時は DB から抽出した対象ルーム有効席の `(seat_id, socket_generation)` チャンネル宛てのみへ配信する。これにより、(a) 退出・終了後の旧資格による受信、(b) 複製タブで失効した旧世代ソケットへの受信、(c) 同じルームへ退出後すぐ再参加した際の旧セッション向け遅延イベント混入をサーバー側で構造的に遮断する。
 - **履歴順序**: `SELECT m.id::text AS id, m.room_id, m.username, m.comment, m.created_at FROM public.chat_v2_messages AS m WHERE m.room_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT 20`（V1 で検証済みのテーブル修飾 BIGINT 数値順ソート）を取得し、昇順に反転して返却する。
 - **Adapter 障害時**: V1 と同様にローカル限定フォールバック禁止。commit 前障害は `ADAPTER_UNAVAILABLE` で書込拒否、commit 後障害は `delivery: 'unconfirmed'`＋`chat_v2:delivery:degraded` を通知し、10秒周期の `chat_v2:history:sync` と再接続時 `chat_v2:rejoin` で欠落を回復する。
 
@@ -299,11 +316,13 @@ sequenceDiagram
 - **V2 ゲート（`chatV2Middleware.ts`）**:
   - **Production（`VERCEL_ENV === 'production'`）**: **常時停止**（環境変数フラグに関わらず `503 DEMO_DISABLED`）。
   - **ローカル開発**: `NODE_ENV === 'development' && CHAT_V2_DEMO_ENABLED === 'true' && VERCEL_ENV === undefined`。
-  - **保護済み Preview 限定有効化**: 以下**すべて**を満たす場合のみ許可（fail-closed）：
-    1. `VERCEL_ENV === 'preview'`
-    2. `CHAT_V2_PREVIEW_ENABLED === 'true'`（Vercel Dashboard の **Preview スコープのみ** に設定）
-    3. `CHAT_V2_PREVIEW_PROTECTION_VERIFIED === 'true'`（Vercel Deployment Protection が `GET /chat/v2/`、`GET /api/chat/v2/rooms`、および WebSocket `Upgrade` リクエストのすべてを未認証遮断することを事前実測した後にのみ付与する運用確認フラグ）
-    4. **Origin / Host 検証**: HTTP POST および Socket.IO ハンドシェイクで `Origin` ヘッダが許可オリジン（`CHAT_V2_ALLOWED_ORIGINS` または同一デプロイ `https://${VERCEL_URL}`）と一致しない場合は拒否（CSWSH / CSRF 防止）。
+  - **保護済み Preview 限定有効化（環境変数は認証の代替ではない）**:
+    - 以下の環境変数フラグは誤公開を防ぐ**運用インターロック（起動制御）**であり、**実際の認証・認可の代替ではない**。実アクセスの認証・保護は Vercel プラットフォーム側の **Vercel Deployment Protection** が担う。
+    - 許可条件（すべて必須、fail-closed）：
+      1. `VERCEL_ENV === 'preview'`
+      2. `CHAT_V2_PREVIEW_ENABLED === 'true'`（Vercel Dashboard の Preview スコープ限定）
+      3. `CHAT_V2_PREVIEW_PROTECTION_VERIFIED === 'true'`（Deployment Protection が `GET /chat/v2/`、`GET /api/chat/v2/rooms`、WebSocket `Upgrade` すべてを未認証遮断することを事前実測した後に付与する運用確認フラグ）
+      4. **Origin / Host 検証**: HTTP POST および Socket.IO ハンドシェイクで `Origin` が許可オリジン（`CHAT_V2_ALLOWED_ORIGINS` または同一デプロイ `https://${VERCEL_URL}`）と一致しない場合は拒否（CSWSH / CSRF 防止）。
 
 ## 9. ブラウザ UI 状態管理・重複排除・旧ルーム遅延遮断（DES-CHAT-V2-008）
 
