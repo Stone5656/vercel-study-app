@@ -1,49 +1,84 @@
-# リアルタイムチャット 試験結果記録テンプレート
+# リアルタイムチャット 試験結果記録書
 
-## 現在の状態
+## 1. 現在の状態
 
-PR #13で仕様文書を確定するための資料。chat implementation/DDL/adapters/testsはまだ作成していない。よって **TST-01〜TST-40はすべてNOT RUN**。このbranchで実施した既存アプリの103 server test/lint/typecheck/buildは、Chat testのPASSではない。
+`feature/realtime-chat-implementation` ブランチ上で TASK-CHAT-A〜E の実装およびローカル各層（Unit/Server・Playwright E2E・使い捨て PostgreSQL 16・ローカル2プロセス＋実 `@socket.io/postgres-adapter`）の自動検証を完了した。
 
-## 実行環境
+実 Neon ブランチへの DDL 適用・手動検証、および保護済み Vercel Preview での実測（`TST-33`、および `TST-34` の実 Neon/Vercel 確認項目）は**未実施 / BLOCKED**であり、チャット機能は既定停止（fail-closed: `NODE_ENV=development` かつ `CHAT_DEMO_ENABLED=true` かつ `VERCEL_ENV` 未設定時のみローカル許可）を維持している。
 
-| 項目                                       | 記録                                                         |
-| ------------------------------------------ | ------------------------------------------------------------ |
-| Branch / commit                            | docs branch `feature/realtime-chat-docs` / 記録時点PR13 head |
-| Node.js / pnpm                             | Chat test未実施のため記録なし                                |
-| DB                                         | 未接続。Neon DDL未実行                                       |
-| Vercel project/runtime/maxDuration         | 未確認                                                       |
-| Preview protection (page/socket handshake) | 未確認                                                       |
-| Chat package/adaptor version               | 未導入                                                       |
+## 2. 実行環境
 
-## TST-01〜TST-40
+| 項目                                       | 記録                                                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Branch / base commit                       | `feature/realtime-chat-implementation`（`origin/main` `b54d007` ベース）                                     |
+| 実施日時（タイムゾーン）                   | 2026-12-16 13:30〜15:05 JST (`+09:00`)                                                                       |
+| Node.js / pnpm                             | Node.js `v26.14.0` / pnpm `12.8.1`                                                                           |
+| 導入パッケージ                             | `socket.io@4.8.4`, `@socket.io/postgres-adapter@0.5.0`, `socket.io-client@4.8.4` (devDependencies)           |
+| ローカル検証 DB                            | 使い捨て Docker コンテナ `postgres:16-alpine`（一時DBをテストごとに作成・破棄。Neon へは一切接続・適用せず） |
+| 実 Neon ブランチ / DDL                     | 未接続・未適用（`sql/chat/050_create_chat_tables.sql` / `051_create_chat_adapter.sql` は手動承認後のみ）     |
+| Vercel project/runtime/maxDuration         | 未確認（`TST-33` / `TST-34` の実機部分は BLOCKED / NOT RUN）                                                 |
+| Preview protection (page/socket handshake) | 未確認（既定停止を維持）                                                                                     |
 
-| 試験           | 状態    | 実測結果                                     |
-| -------------- | ------- | -------------------------------------------- |
-| TST-01〜TST-40 | NOT RUN | Chat実装前。taskごとの実測結果を追記すること |
+## 3. 層別実行サマリー
 
-## 今後必ず区別する証跡
+| 試験レイヤー                           | 実行コマンド                                                                                            | 結果                                                           | 備考・制約                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 1. Unit / Server (Mock & Socket.IO)    | `pnpm test` (`tsx --test tests/server/**/*.test.ts`)                                                    | **118 / 118 PASS**（既存103 + Chat新規15）                     | ローカル単一プロセス・モックModel/Broadcaster。Neon・Vercelの適合を証明しない                 |
+| 2. 静的検査・ビルド                    | `pnpm typecheck && pnpm lint && pnpm format:check && pnpm build`                                        | **PASS**（エラー0件）                                          | TypeScript 厳格型検査・ESLint・Prettier・`tsc` ビルドすべて通過                               |
+| 3. Browser E2E (Chat)                  | `pnpm exec playwright test tests/e2e/chat.spec.ts --output=/tmp/playwright-test-results`                | **4 / 4 PASS**                                                 | 実Chromium + 実EJS + `public/chat/chat.js` + 実ローカル WebSocket Socket.IO                   |
+| 4. Browser E2E (全体回帰)              | `pnpm exec playwright test --output=/tmp/playwright-test-results`                                       | **59 / 61 PASS**（`todo.spec.ts` / `todo-v2.spec.ts` 2件失敗） | Home / AI V1 / AI V2 / Chat 全59件PASS。TODO E2E 2件はローカル`.env`の外部DB接続待ちでtimeout |
+| 5. Disposable PostgreSQL 16 (DDL/Seat) | `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-db.test.ts`            | **4 / 4 PASS**                                                 | 実PostgreSQL 16 でDDL新規・再適用・不一致停止・BIGINT履歴順・5席原子的確保・fencingを検証     |
+| 6. Local 2-Process + Postgres Adapter  | `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-multi-process.test.ts` | **3 / 3 PASS**（残存プロセス0件・一時DB 0件）                  | 独立2Nodeプロセス + 実`@socket.io/postgres-adapter` 0.5.0 + 共有使い捨てPostgreSQL 16         |
+| 7. Operator Manual (Neon branch)       | 未実施                                                                                                  | **NOT RUN**                                                    | DDLレビュー・承認後に検証用Neonブランチで手動実施予定                                         |
+| 8. Protected Vercel Preview            | 未実施                                                                                                  | **BLOCKED**                                                    | 保護済みPreview環境・Direct Neon接続枠・Function maxDurationの実測アクセスが必要              |
 
-1. Unit/server mocks
-2. Playwright browser test with real local Socket.IO
-3. Disposable PostgreSQL schema/transaction tests
-4. Two independent local Node server processes and a shared disposable PostgreSQL Adapter
-5. Operator manual tests against Neon branch (never include credentials)
-6. Protected Vercel Preview and actual function duration/route tests
+## 4. 実装中に検出・修正した不具合
 
-Disposable PostgreSQL success does not prove Neon direct endpoint, Preview, or public protection. Adapter mocked success does not prove cross-process event delivery. A committed DB row does not prove each participant received a live event.
+1. **`TST-10`（使い捨て PostgreSQL 16 で検出）**: `SELECT id::text AS id ... ORDER BY created_at DESC, id DESC` において、PostgreSQL が `ORDER BY id` を出力エイリアス（`TEXT`型）として解決し辞書順ソート（`'14'` が先頭）になっていた不具合を検出。テーブルエイリアス修飾 `ORDER BY m.created_at DESC, m.id DESC` に修正し、再テストで BIGINT 数値順・インデックス利用を確認した。
+2. **`TST-26`（2プロセス結合テストで検出）**: `src/httpServer.ts` で `pg.Pool.connect` を引数なし `async () => ...` で上書きしていたため、`pg-pool` 内部の `pool.query()` がコールバック形式 `this.connect(cb)` を呼んだ際に永久待機となるハングを検出。モンキーパッチを廃止し、`application_name` ベースの `pg_stat_activity` プローブ、`pool.on('connect')` / `client.on('end'|'error')`、および `connectionTimeoutMillis` / `query_timeout` へ修正。あわせてテスト側の ack・接続・子プロセス・各 `it()` に明示タイムアウトとプロセスグループ単位の確実な終了処理を追加し、3ケース個別実行および一括実行すべて通過・残存プロセス0件を確認した。
+3. **最終レビューで検出・修正**: (a) `src/httpServer.ts` の `client.on('end')` で通常のアイドル接続解放が誤って `markUnhealthy()` を発火しないよう `client.listenerCount('notification') > 0` で `LISTEN` 専用クライアントを判別、(b) 遅延プローブ `setTimeout` の追跡・解放と `io.close()` 前のシャットダウン状態遷移を追加、(c) `src/apps/chat/chatSocket.ts` の `chat:leave` で進行中の `state.joinPromise` 完了を待ってから席解放するよう競合を解消、(d) `src/server.ts` の終了ハンドラで共有 DB `pool.end()` を追加、(e) `TST-31/39` で両ワーカーの `LISTEN` セッション復帰を確認してからクロスプロセス配信を検証するよう安定化。修正後に全層（使い捨てPG16・2プロセス結合7/7、サーバー118/118、Playwright Chat E2E 4/4、typecheck/lint/format/build）を再検証しすべて通過した。
 
-## 記録フォーマット
+## 5. TST-01〜TST-40 詳細記録
 
-```text
-TST-ID:
-State: PASS / FAIL / BLOCKED / NOT RUN
-Layer: unit / browser / disposable PostgreSQL / multi-process / Neon manual / Vercel Preview
-Commit:
-Date/time and timezone:
-Command or exact steps:
-Test count / pass / fail:
-Observed behavior:
-DB target (kind and branch/database label only; never URL):
-Evidence location (no credentials or message body):
-Limitations / next action:
-```
+| TST    | 状態    | 検証レイヤー                              | 実測結果・証跡（認証情報・投稿本文なし）                                                                                                                                     | 制限事項 / 次アクション                                                                        |
+| ------ | ------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| TST-01 | PASS    | Unit/Server, Browser E2E                  | `tests/server/chat-app.test.ts`, `tests/e2e/chat.spec.ts`: `GET /chat`・`/chat/` 200、EJS描画、CSS/JS/`socket.io.js` 配信、WebSocket接続確認                                 | Preview ルーティングは `TST-33` で別途確認                                                     |
+| TST-02 | PASS    | Unit/Server                               | `tests/server/chat-app.test.ts`: フラグ未設定/false/production/VERCEL_ENV設定時に `GET /chat` 503、Handshake拒否 `DEMO_DISABLED`、DB呼出0回                                  | 実Preview保護は `TST-33` で別途確認                                                            |
+| TST-03 | PASS    | Unit/Server, Browser E2E                  | `tests/server/chat-service-socket.test.ts`, `tests/e2e/chat.spec.ts`: 2クライアント双方向送受信で送信者含む各画面に1件ずつ表示                                               | 実Neon手動確認は未実施                                                                         |
+| TST-04 | PASS    | Unit/Server, Multi-Process (PG16)         | `chat-service-socket.test.ts`, `chat-multi-process.test.ts`: 受理投稿数=DB行数（2投稿=2行）、IDは10進BIGINT文字列                                                            | 実Neon手動確認は未実施                                                                         |
+| TST-05 | PASS    | Unit/Server, Browser E2E (部分)           | `pnpm test` 118/118 PASS（TOP/TODO V1/V2/AI V1/V2/404/JSON error維持）。E2E 59/61 PASS（TODO E2E 2件は外部DB接続待ちtimeout）                                                | TODO E2E 2件はローカル接続可能DB環境で別途確認                                                 |
+| TST-06 | PASS    | Disposable PostgreSQL 16                  | `tests/integration/chat-db.test.ts`: 空DBへ `050`/`051` 適用成功、5スロット(1..5)、Unicode code point CHECK（絵文字30/2000境界）、attachment表確認                           | 実Neonへの適用は未実施                                                                         |
+| TST-07 | PASS    | Disposable PostgreSQL 16                  | `tests/integration/chat-db.test.ts`: `050`/`051` の2回連続適用が冪等成功、5スロット・adapter表正常                                                                           | 実Neonへの適用は未実施                                                                         |
+| TST-08 | PASS    | Disposable PostgreSQL 16                  | `tests/integration/chat-db.test.ts`: 型違い・index昇降順違い・adapter表違いに対し例外送出でロールバック、既存オブジェクト無変更（DROP/ALTERなし）                            | なし                                                                                           |
+| TST-09 | PASS    | Disposable PostgreSQL 16, Browser E2E     | `chat-db.test.ts`, `chat.spec.ts`: 0件・1件・20件・25件履歴から最新20件を古い順で取得・表示                                                                                  | なし                                                                                           |
+| TST-10 | PASS    | Disposable PostgreSQL 16                  | `chat-db.test.ts`: 同一タイムスタンプ24件に対し `m.created_at DESC, m.id DESC` で決定的に最新20件抽出し昇順返却（初回検出バグ修正後PASS）                                    | なし                                                                                           |
+| TST-11 | PASS    | Unit/Server                               | `tests/server/chat-validation.test.ts`: username trim後 1/30（絵文字含む）受理、0/31/空白のみ/型違い/余剰項目をDB前に `VALIDATION_ERROR` 拒否                                | なし                                                                                           |
+| TST-12 | PASS    | Unit/Server                               | `tests/server/chat-validation.test.ts`: comment trim後 1/2000（絵文字含む）受理、0/2001/空白のみ/型違いをDB前に `VALIDATION_ERROR` 拒否                                      | なし                                                                                           |
+| TST-13 | PASS    | Unit/Server                               | `chat-validation.test.ts`, `chat-service-socket.test.ts`: 16KiB超過 `PAYLOAD_TOO_LARGE`、余剰項目拒否、不正送信後もソケット継続利用可                                        | なし                                                                                           |
+| TST-14 | PASS    | Unit/Server (静的), Browser E2E           | `chat-app.test.ts`, `chat.spec.ts`: `<script>`/`<img onerror>` を `textContent` のみで文字列表示、スクリプト未実行（`window.__xss === undefined`）                           | なし                                                                                           |
+| TST-15 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: deferred Promise で INSERT commit 遅延中は ack/broadcast 0件、commit 解決後にのみ配信・ack返却                                                | なし                                                                                           |
+| TST-16 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: DB例外時に固定 `DB_UNAVAILABLE` のみ返却、配信0件、内部情報漏洩なし                                                                           | なし                                                                                           |
+| TST-17 | PASS    | Unit/Server, Disposable PostgreSQL 16     | `chat-service-socket.test.ts`, `chat-db.test.ts`: 未参加・失効・旧fencing token での send/history sync を `NOT_JOINED` 拒否                                                  | なし                                                                                           |
+| TST-18 | PASS    | Unit/Server, Disposable PG16, Browser E2E | `chat-service-socket.test.ts`, `chat-db.test.ts`, `chat.spec.ts`: 同時5接続入室成功、DB上の有効席は常に最大5                                                                 | なし                                                                                           |
+| TST-19 | PASS    | Unit/Server, Disposable PG16, Browser E2E | `chat-service-socket.test.ts`, `chat-db.test.ts`, `chat.spec.ts`: 6接続目を `ROOM_FULL` 拒否、履歴・受信・投稿不可、満席表示と手動再試行ボタン                               | なし                                                                                           |
+| TST-20 | PASS    | Unit/Server, Disposable PG16, Browser E2E | `chat-service-socket.test.ts`, `chat-db.test.ts`, `chat.spec.ts`: 正常退室/切断で exact token 解放、待機クライアントの再試行で入室成功                                       | なし                                                                                           |
+| TST-21 | PASS    | Multi-Process (PG16)                      | `chat-multi-process.test.ts`: worker1 を `SIGKILL` 強制終了→直後は `ROOM_FULL`、DB時刻のリース期限経過後に別プロセスから席回収成功                                           | テストでは決定性のため `CHAT_TEST_LEASE_TTL_SECONDS=2` を使用（本番既定30sは `TST-40` で検証） |
+| TST-22 | PASS    | Browser E2E                               | `tests/e2e/chat.spec.ts`: 切断中は送信停止・自動再送なし、再接続時に自動再入室し切断中の投稿を履歴復元、再接続後も重複リスナーなし                                           | Vercel Function 強制切断は `TST-33` で別途確認                                                 |
+| TST-23 | PASS    | Browser E2E                               | `tests/e2e/chat.spec.ts`: 25件履歴＋手動再同期重複イベントを decimal BIGINT ID でマージし重複なし・昇順・最大20件維持                                                        | なし                                                                                           |
+| TST-24 | PASS    | Browser E2E                               | `tests/e2e/chat.spec.ts`: 送信者が ack と `chat:message:new` の双方を受信しても画面表示は1件のみ                                                                             | なし                                                                                           |
+| TST-25 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: DB障害時に `DB_UNAVAILABLE` 拒否、ローカル席管理へのフォールバックなし                                                                        | なし                                                                                           |
+| TST-26 | PASS    | Multi-Process (PG16 + Postgres Adapter)   | `chat-multi-process.test.ts`: 独立2Nodeプロセス間で双方向リアルタイム配信成功、共有DB保存は1投稿1行                                                                          | 実Neon Direct endpoint での動作は `TST-34` で別途確認                                          |
+| TST-27 | PASS    | Multi-Process (PG16 + Postgres Adapter)   | `chat-multi-process.test.ts`: 2プロセス合計4席状態から両プロセス同時に5席目入室要求→成功1件・`ROOM_FULL` 1件、DB有効席5                                                      | なし                                                                                           |
+| TST-28 | PASS    | Disposable PostgreSQL 16                  | `chat-db.test.ts`: スロット再取得後の遅延旧token解放は更新0行（新オーナー無傷）、旧token投稿も `NOT_JOINED` 拒否                                                             | なし                                                                                           |
+| TST-29 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: 入室待機中のソケット切断に対し exact token で補償解放を実行し、スロット回収可能                                                               | なし                                                                                           |
+| TST-30 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: DB上失効済みの接続中ソケットはDB有効配信対象から除外され、履歴/送信拒否・更新監視ティックで強制切断                                           | なし                                                                                           |
+| TST-31 | PASS    | Multi-Process (PG16 + Postgres Adapter)   | `chat-multi-process.test.ts`: `pg_terminate_backend` で `LISTEN` セッション切断→`ADAPTER_UNAVAILABLE` fail-closed（ローカル配信なし）→自動復旧後にプロセス間配信再開         | なし                                                                                           |
+| TST-32 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: DB commit 後の配信障害で保存行維持・ack `delivery:'unconfirmed'`・ローカルフォールバックなし・`chat:history:sync` で1件回復                   | なし                                                                                           |
+| TST-33 | BLOCKED | Protected Vercel Preview                  | **未実施（BLOCKED）**: Vercel Preview の認証保護（HTML/WebSocket upgrade）・Function routing・WebSocket接続時間上限の実機確認環境が未提供                                    | 保護済みPreview環境と承認取得後に実施                                                          |
+| TST-34 | BLOCKED | Neon / Vercel Runtime Review              | **未実施（BLOCKED）**: コード上は `requirePool()`（`max:2`）と専用 `CHAT_ADAPTER_DATABASE_URL`（`max:3`）を分離済。実Neon Direct接続上限・Vercel maxDurationは未実測         | 実Neon・Vercelプロジェクト設定確認後に実測記録                                                 |
+| TST-35 | PASS    | Unit/Server (静的監査 + ログ検証)         | `chat-app.test.ts`, `chat-service-socket.test.ts`: ブラウザ資産にDB/秘密情報/`innerHTML`なし、EJS `<%-` なし、固定パラメータ化SQL、ログに投稿本文・ユーザー名なし            | なし                                                                                           |
+| TST-36 | PASS    | Unit/Server (静的境界監査)                | `chat-app.test.ts`: 全チャットソース・画面資産に `@google/genai` / `aiService` / `aiV2Service` / `GEMINI_API_KEY` 参照なし                                                   | なし                                                                                           |
+| TST-37 | PASS    | Unit/Server, Disposable PostgreSQL 16     | `chat-service-socket.test.ts`, `chat-db.test.ts`: 同一ソケットからの同時重複 `chat:join` は1スロット・同一 `leaseToken` を返却                                               | なし                                                                                           |
+| TST-38 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: 入室/履歴待機中の切断で ack・room参加を行わず exact token 補償解放を実行                                                                      | なし                                                                                           |
+| TST-39 | PASS    | Unit/Server, Multi-Process (PG16)         | `chat-service-socket.test.ts`, `chat-multi-process.test.ts`: Adapter障害中にDB保存された未受信投稿を `chat:history:sync` で1件回復                                           | なし                                                                                           |
+| TST-40 | PASS    | Unit/Server                               | `chat-service-socket.test.ts`: 既定値 `CHAT_LEASE_TTL_SECONDS=30`, `CHAT_RENEWAL_INTERVAL_MS=5000`, `CHAT_HISTORY_SYNC_INTERVAL_MS=10000` および決定的更新ティック動作を確認 | 実Neon遅延環境での再評価は手動確認時に実施                                                     |

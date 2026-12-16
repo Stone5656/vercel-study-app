@@ -99,3 +99,50 @@ Productionでは`VERCEL_ENV=production`により、`AI_DEMO_ENABLED=true`でも`
 - `ai_qa_logs`の実Neon DDLは未確認・未適用です。既存CHECK制約、PK列、index列順/方向、`created_at` defaultをcatalog関数で照合するレビューが必要です。
 - V2のローカル実Gemini・Neon保存/履歴再開は利用者報告で成功していますが、Codexは再実施していません。Vercel Preview/ProductionでのV2動作、実DB rollback、実DBを使うTODO E2Eは未確認です。
 - VercelのNode.js runtime、Fluid Compute、実効Function上限、環境変数scope、Dashboardの保護例外は未確認です。Previewアクセス保護が設定画面でも確認できるまでAIを有効化しないでください。
+
+## リアルタイムチャット（ローカル開発専用・既定停止）
+
+`/chat`（および `/chat/`）では、Express + TypeScript + EJS + PostgreSQL + Socket.IO（WebSocket専用）+ `@socket.io/postgres-adapter` を使い、単一ルーム `lobby`（全インスタンス合計最大5 Socket接続）で利用者同士がテキスト会話できます。チャットから Gemini / AI V1 / V2 への呼び出しや自動応答は行いません。
+
+### 公開制御と必要な環境変数名
+
+チャット画面および Socket.IO ハンドシェイクは既定で停止（fail-closed）です。`NODE_ENV=development`、`CHAT_DEMO_ENABLED=true`、`VERCEL_ENV` 未設定のすべてが揃ったローカル環境のみで有効になります。値を Git・ログ・ブラウザへ出さないでください。
+
+- `NODE_ENV`: ローカル有効化時は `development`
+- `CHAT_DEMO_ENABLED`: ローカル有効化時は `true`（未設定・`false` は 503 / `DEMO_DISABLED`）
+- `VERCEL_ENV`: ローカル有効化時は**未設定**（Preview / Production 等が設定されていると常に停止）
+- `DATABASE_URL`: チャット履歴（`chat_messages`）および固定5席リース（`chat_room_seats`）用 PostgreSQL 接続 URL（共有 `requirePool()` を利用）
+- `CHAT_ADAPTER_DATABASE_URL`: `@socket.io/postgres-adapter`（`LISTEN/NOTIFY`）専用の Direct / Session 対応 PostgreSQL 接続 URL（Neon の PgBouncer トランザクションモード Pooled URL は使用不可。未設定時はローカル限定フォールバックを行わず `ADAPTER_UNAVAILABLE` で停止）
+- `PORT`: 起動ポート（既定 `3000`。複数サーバー起動時は `3000` / `3001` 等に分ける）
+
+### DDL 適用手順（実 Neon 未適用）
+
+- `sql/chat/050_create_chat_tables.sql`: `chat_messages` / `chat_room_seats`（`lobby` 固定5スロット `1..5`）を非破壊で作成・カタログ照合します。
+- `sql/chat/051_create_chat_adapter.sql`: `@socket.io/postgres-adapter` 0.5.0 用の `chat_socket_io_attachments` を非破壊で作成・カタログ照合します。
+
+実 Neon への適用は未実施です。適用時は対象 Neon ブランチ・DB を確認のうえ、[`sql/README.md`](sql/README.md) の手順に従って事前カタログ確認と手動承認後に実行してください。
+
+### ローカル起動コマンド（単一・複数サーバー）
+
+単一サーバー起動例（`.env` に `DATABASE_URL` と `CHAT_ADAPTER_DATABASE_URL` を設定済みの場合）:
+
+```bash
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=true PORT=3000 pnpm dev
+```
+
+複数サーバー起動例（同一の共有 PostgreSQL / Direct URL を参照して別ポートで2プロセス起動）:
+
+```bash
+# ターミナル 1
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=true PORT=3000 pnpm dev
+
+# ターミナル 2
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=true PORT=3001 pnpm dev
+```
+
+### 自動検証と制限事項
+
+- サーバー単体/結合・静的監査: `pnpm test`（既存103 + チャット15 = 118件）
+- Playwright ブラウザ E2E（チャット）: `pnpm exec playwright test tests/e2e/chat.spec.ts`（4件）
+- 使い捨て PostgreSQL 16 DDL/席管理・2プロセス Adapter 結合: `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-db.test.ts tests/integration/chat-multi-process.test.ts`（7件）
+- 試験結果・未実施項目（実 Neon 手動試験および保護済み Vercel Preview 試験 `TST-33` / `TST-34` は未実施・BLOCKED）は [`docs/chat/06_test_results.md`](docs/chat/06_test_results.md) を参照してください。
