@@ -38,9 +38,11 @@ views/chat/index.ejs
 public/chat/chat.js
 public/chat/chat.css
 sql/chat/050_create_chat_tables.sql
-sql/chat/051_create_chat_adapter.sql # adapter tableが必要な場合の候補
+sql/chat/051_create_chat_adapter.sql # @socket.io/postgres-adapter 0.5.0用 attachment table
 tests/server/chat-*.test.ts
 tests/e2e/chat.spec.ts
+tests/integration/chat-db.test.ts
+tests/integration/chat-worker-entry.ts
 tests/integration/chat-multi-process.test.ts
 ```
 
@@ -55,7 +57,7 @@ Vercel Node frameworkの公式例はFunction file（例`api/server.ts`）からH
 | Direction / event               | Payload                            | Ack / behavior                                                                                                                                             |
 | ------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Client `chat:join`              | `{ username: string }`             | 成功: `{ok:true, roomId:'lobby', messages: ChatMessage[], occupied:number, capacity:5, leaseToken:string}`。二重joinは同socketの既存有効seat/historyを返す |
-| Client `chat:message:send`      | `{ comment:string }`               | 保存commit成功後 `{ok:true, message:ChatMessage, delivery:'published'                                                                                      | 'unconfirmed'}`。deliveryは全client受信保証を意味しない |
+| Client `chat:message:send`      | `{ comment:string }`               | 保存commit成功後 `{ok:true, message:ChatMessage, delivery:'published' \| 'unconfirmed'}`。deliveryは全client受信保証を意味しない                           |
 | Client `chat:history:sync`      | `{ afterId?: string }`             | join済み/lease有効をDB transaction確認してから最新20件またはafterId差分を返す                                                                              |
 | Client `chat:leave`             | `{}`                               | idempotent release; disconnectでも同じ解放関数を呼ぶ                                                                                                       |
 | Server `chat:message:new`       | `ChatMessage`                      | 有効leaseのSocket IDだけをAdapter経由で対象にする。送信者も含む                                                                                            |
@@ -123,7 +125,7 @@ Expiry causes that socket's next incoming event, history sync, or message to fai
 
 ## 7. Postgres Adapter, delivery semantics and outage recovery
 
-Postgres Adapter handles inter-instance Socket.IO broadcast, but not global seats, persisted chat history, or client receipt acknowledgments. It uses PostgreSQL LISTEN/NOTIFY. Adapter uses a dedicated `pg.Pool` with a **direct/session-capable connection string**; never feed it the normal Neon PgBouncer transaction pool. Message/seat SQL uses existing shared `requirePool()` configured to pooled endpoint for short transactions. Adapter attachment table gets a dedicated name/DDL.
+Postgres Adapter handles inter-instance Socket.IO broadcast, but not global seats, persisted chat history, or client receipt acknowledgments. It uses PostgreSQL LISTEN/NOTIFY. Adapter uses a dedicated `pg.Pool` configured via `CHAT_ADAPTER_DATABASE_URL` with a **direct/session-capable connection string**; never feed it the normal Neon PgBouncer transaction pool. Message/seat SQL uses existing shared `requirePool()` configured to pooled endpoint (`DATABASE_URL`) for short transactions. Adapter attachment table gets a dedicated name/DDL (`chat_socket_io_attachments`).
 
 **No local-only fallback.** Adapter health is a readiness state shared by all per-socket handlers in that process. Adapter listener/pool errors, server heartbeat health check failures, or Postgres adapter `serverSideEmit`/`serverCount` health-check timeout mark delivery unavailable. During degraded state:
 
