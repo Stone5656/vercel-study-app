@@ -77,3 +77,56 @@ SQL ファイルを GitHub に保存しただけでは SQL は実行されず、
 | ---------------------------------- | ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `chat/050_create_chat_tables.sql`  | 未報告（利用者環境）    | 2026-12-16 15:28 JST 報告（時刻未確認） | 使い捨て PostgreSQL 16 で検証済み。利用者から実 Neon での1投稿1行保存・5席制御の成功報告あり（ブランチ/DB名・DDL照合ログ未報告、独立再検証なし） |
 | `chat/051_create_chat_adapter.sql` | 未報告（利用者環境）    | 2026-12-16 15:28 JST 報告（時刻未確認） | 使い捨て PostgreSQL 16 で検証済み。利用者から3000/3001ポート間双方向配信の成功報告あり（ブランチ/DB名・DDL照合ログ未報告、独立再検証なし）       |
+
+## リアルタイムチャット V2
+
+- `chat_v2/060_create_chat_v2_tables.sql`: V2 専用の5テーブル（`public.chat_v2_rooms`、`public.chat_v2_room_slots`（固定5スロット `1..5`）、`public.chat_v2_room_seats`、`public.chat_v2_messages`、`public.chat_v2_auth_attempts`）と制約・インデックスを非破壊で作成・厳格カタログ照合します。既存 V1（`chat_messages`, `chat_room_seats`）および TODO / AI テーブルには一切変更を加えません。
+- Postgres Adapter 用補助テーブル `public.chat_socket_io_attachments` が未作成の環境では、先に `chat/051_create_chat_adapter.sql` を適用してください。
+
+### Neon 確認・適用手順（利用者手動実施）
+
+1. Neon Console で検証対象の Project・ブランチ・データベース名を確認し、接続文字列や認証情報を含めず対象ラベルと確認日時のみ記録します。
+2. `chat_v2/060_create_chat_v2_tables.sql` 冒頭の4本の読み取り専用 `SELECT`（`information_schema.columns`、`pg_constraint`、`pg_index`、`pg_attrdef`）を先に個別実行し、既存の同名オブジェクトに不一致がないことを確認します。不一致がある場合は `ALTER`/`DROP` せず停止してください。
+3. 差分レビューと承認後、Neon SQL Editor で `chat_v2/060_create_chat_v2_tables.sql` を1トランザクションとして実行します（途中で不一致を検知した場合は自動でロールバック停止します）。`chat_socket_io_attachments` 未作成の場合は `chat/051_create_chat_adapter.sql` も同様に事前確認のうえ実行します。
+4. 適用後、以下の読み取り専用クエリで `chat_v2_room_slots` に `slot_no` 1〜5 が登録されていること、および V1 `chat_room_seats` が変更されていないことを確認します。
+
+```sql
+SELECT slot_no, room_id FROM public.chat_v2_room_slots ORDER BY slot_no ASC;
+SELECT count(*) AS v1_seats FROM public.chat_room_seats;
+```
+
+### 運用 Runbook（手動ルーム終了・7日経過後の手動削除）
+
+管理 API（`POST /api/chat/v2/admin/rooms/:roomId/end`）が使えない場合の緊急手動終了 SQL（対象 `room_id` を確認して単一トランザクションで実行）:
+
+```sql
+BEGIN;
+UPDATE public.chat_v2_rooms
+SET ended_at = COALESCE(ended_at, clock_timestamp()), end_reason = COALESCE(end_reason, 'manual_admin')
+WHERE id = '<TARGET_ROOM_UUID>';
+UPDATE public.chat_v2_room_slots SET room_id = NULL WHERE room_id = '<TARGET_ROOM_UUID>';
+UPDATE public.chat_v2_room_seats
+SET seat_id = NULL, username = NULL, rejoin_token_hash = NULL,
+    previous_rejoin_token_hash = NULL, previous_token_expires_at = NULL,
+    active_socket_id = NULL, claimed_at = NULL, socket_generation = socket_generation + 1
+WHERE room_id = '<TARGET_ROOM_UUID>' AND seat_id IS NOT NULL;
+COMMIT;
+```
+
+終了から7日経過したルーム（および `ON DELETE CASCADE` で紐づく席・投稿・試行制限行）の任意手動削除（先に `SELECT` で対象件数確認後）:
+
+```sql
+SELECT id, name, created_at, expires_at, ended_at
+FROM public.chat_v2_rooms
+WHERE COALESCE(ended_at, expires_at) < clock_timestamp() - interval '7 days';
+
+-- 件数確認後のみ実行:
+DELETE FROM public.chat_v2_rooms
+WHERE COALESCE(ended_at, expires_at) < clock_timestamp() - interval '7 days';
+```
+
+### 実行記録
+
+| SQL ファイル                            | 対象 Neon ブランチ / DB  | 実行日時 | 結果                                                                                                    |
+| --------------------------------------- | ------------------------ | -------- | ------------------------------------------------------------------------------------------------------- |
+| `chat_v2/060_create_chat_v2_tables.sql` | 未適用（実 Neon 未実施） | -        | 使い捨て Docker PostgreSQL 16 で新規適用・2回再適用・不一致ロールバック停止を検証済み。実 Neon は未適用 |
