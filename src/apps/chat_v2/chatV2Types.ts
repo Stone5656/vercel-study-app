@@ -328,6 +328,133 @@ export type ChatV2RoomModel = {
   endRoomManually(roomId: string): Promise<EndRoomManuallyResult>;
 };
 
+export type ChatV2ActiveSeat = {
+  roomId: string;
+  seatNo: number;
+  seatId: string;
+  username: string;
+  socketGeneration: number;
+  expiresAt: string;
+};
+
+export type ClaimSeatResult =
+  | {
+      ok: true;
+      room: ChatV2RoomSummary;
+      seat: ChatV2ActiveSeat;
+      messages: ChatV2Message[];
+      activeTargets: ChatV2SeatChannelTarget[];
+    }
+  | {
+      ok: false;
+      reason: 'ROOM_NOT_FOUND' | 'ROOM_ENDED' | 'ROOM_FULL';
+    };
+
+export type RejoinSeatResult =
+  | {
+      ok: true;
+      room: ChatV2RoomSummary;
+      seat: ChatV2ActiveSeat;
+      messages: ChatV2Message[];
+      activeTargets: ChatV2SeatChannelTarget[];
+      supersededTarget: ChatV2SeatChannelTarget | null;
+      usedPreviousTokenGrace: boolean;
+    }
+  | {
+      ok: false;
+      reason: 'ROOM_NOT_FOUND' | 'ROOM_ENDED' | 'INVALID_TOKEN';
+    };
+
+export type ReleaseSeatExplicitResult = {
+  released: boolean;
+  roomId: string;
+  occupiedSeats: number;
+  expiresAt: string | null;
+  isRoomActive: boolean;
+  activeTargets: ChatV2SeatChannelTarget[];
+};
+
+export type ChatV2SeatModel = {
+  claimSeatAndFetchHistory(params: {
+    roomId: string;
+    username: string;
+    socketId: string;
+    seatId: string;
+    rejoinTokenHash: string;
+    historyLimit: number;
+  }): Promise<ClaimSeatResult>;
+  rejoinSeatAndFetchHistory(params: {
+    roomId: string;
+    tokenHash: string;
+    newTokenHash: string;
+    socketId: string;
+    graceSeconds: number;
+    historyLimit: number;
+  }): Promise<RejoinSeatResult>;
+  acknowledgeTokenRotation(params: {
+    roomId: string;
+    seatId: string;
+    socketId: string;
+    socketGeneration: number;
+  }): Promise<boolean>;
+  releaseSeatExplicit(params: {
+    roomId: string;
+    seatId: string;
+    socketId: string;
+    socketGeneration: number;
+  }): Promise<ReleaseSeatExplicitResult>;
+  releaseSeatBySocketId(
+    socketId: string,
+  ): Promise<ReleaseSeatExplicitResult | null>;
+  markSocketDisconnected(params: {
+    roomId: string;
+    seatId: string;
+    socketId: string;
+    socketGeneration: number;
+  }): Promise<boolean>;
+};
+
+export type InsertMessageV2Result =
+  | {
+      ok: true;
+      message: ChatV2Message;
+      recipientTargets: ChatV2SeatChannelTarget[];
+    }
+  | {
+      ok: false;
+      reason: 'NOT_JOINED' | 'ROOM_ENDED';
+    };
+
+export type FetchHistoryV2Result =
+  | {
+      ok: true;
+      roomId: string;
+      messages: ChatV2Message[];
+      occupiedSeats: number;
+      expiresAt: string;
+    }
+  | {
+      ok: false;
+      reason: 'NOT_JOINED' | 'ROOM_ENDED';
+    };
+
+export type ChatV2MessageModel = {
+  insertMessageWithValidation(params: {
+    roomId: string;
+    seatId: string;
+    socketId: string;
+    socketGeneration: number;
+    comment: string;
+  }): Promise<InsertMessageV2Result>;
+  fetchHistoryWithValidation(params: {
+    roomId: string;
+    seatId: string;
+    socketId: string;
+    socketGeneration: number;
+    historyLimit: number;
+  }): Promise<FetchHistoryV2Result>;
+};
+
 export type ChatV2Broadcaster = {
   isHealthy(): boolean;
   checkHealth(): Promise<boolean>;

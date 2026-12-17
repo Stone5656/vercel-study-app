@@ -7,7 +7,12 @@ import { after, before, describe, it } from 'node:test';
 import { Pool } from 'pg';
 
 import { createChatV2RoomModel } from '../../src/apps/chat_v2/chatV2RoomModel.js';
-import { CHAT_V2_MAX_ROOMS } from '../../src/apps/chat_v2/chatV2Types.js';
+import { createChatV2SeatModel } from '../../src/apps/chat_v2/chatV2SeatModel.js';
+import {
+  CHAT_V2_HISTORY_LIMIT,
+  CHAT_V2_MAX_ROOMS,
+  CHAT_V2_ROOM_CAPACITY,
+} from '../../src/apps/chat_v2/chatV2Types.js';
 
 const testDbUrl = process.env.TEST_POSTGRES_URL;
 
@@ -213,6 +218,128 @@ describe(
           active5Again.some((r) => r.id === reclaimed.room.id),
           true,
         );
+      } finally {
+        await env.cleanup();
+      }
+    });
+
+    it('TST-CHAT-V2-15 / 18 / 19 / 21: enforces atomic auth rate-limit pre-reservation, atomic 5-seat cap per room, explicit leave, and room independence', async () => {
+      const env = await createTempDatabase();
+      try {
+        await env.pool.query(ddlV2Sql);
+        const roomModel = createChatV2RoomModel(() => env.pool);
+        const seatModel = createChatV2SeatModel(() => env.pool);
+        const dummyHash =
+          'scrypt$131072$8$1$' + 'a'.repeat(32) + '$' + 'b'.repeat(64);
+
+        const roomARes = await roomModel.createRoomWithinLimit({
+          name: 'Room A',
+          passwordHash: dummyHash,
+          durationMinutes: 15,
+        });
+        const roomBRes = await roomModel.createRoomWithinLimit({
+          name: 'Room B',
+          passwordHash: dummyHash,
+          durationMinutes: 15,
+        });
+        assert.equal(roomARes.ok, true);
+        assert.equal(roomBRes.ok, true);
+        const roomAId = roomARes.room.id;
+        const roomBId = roomBRes.room.id;
+
+        // TST-CHAT-V2-15: 8 concurrent wrong-password reservations from same IP key -> strictly 5 pass, 3 RATE_LIMITED
+        const clientKeyHash = `ip:${'1'.repeat(64)}`;
+        const reservations = await Promise.all(
+          Array.from({ length: 8 }, () =>
+            roomModel.reserveAuthAttempt({
+              roomId: roomAId,
+              clientKeyHash,
+              windowSeconds: 300,
+              ipMaxAttempts: 5,
+              roomMaxAttempts: 20,
+            }),
+          ),
+        );
+        assert.equal(reservations.filter((r) => r.ok).length, 5);
+        assert.equal(
+          reservations.filter((r) => !r.ok && r.reason === 'RATE_LIMITED')
+            .length,
+          3,
+        );
+
+        // TST-CHAT-V2-18: fill 4 seats, then 2 concurrent joins -> strictly 1 succeeds, 1 ROOM_FULL
+        const claimedSeats = [];
+        for (let i = 1; i <= 4; i += 1) {
+          const res = await seatModel.claimSeatAndFetchHistory({
+            roomId: roomAId,
+            username: `User${i}`,
+            socketId: `sock-a-${i}`,
+            seatId: crypto.randomUUID(),
+            rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+            historyLimit: CHAT_V2_HISTORY_LIMIT,
+          });
+          assert.equal(res.ok, true);
+          claimedSeats.push(res.seat);
+        }
+
+        const [race1, race2] = await Promise.all([
+          seatModel.claimSeatAndFetchHistory({
+            roomId: roomAId,
+            username: 'Race1',
+            socketId: 'sock-race-1',
+            seatId: crypto.randomUUID(),
+            rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+            historyLimit: CHAT_V2_HISTORY_LIMIT,
+          }),
+          seatModel.claimSeatAndFetchHistory({
+            roomId: roomAId,
+            username: 'Race2',
+            socketId: 'sock-race-2',
+            seatId: crypto.randomUUID(),
+            rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+            historyLimit: CHAT_V2_HISTORY_LIMIT,
+          }),
+        ]);
+        const raceWins = [race1, race2].filter((r) => r.ok);
+        const raceFull = [race1, race2].filter((r) => !r.ok);
+        assert.equal(raceWins.length, 1);
+        assert.equal(raceFull.length, 1);
+        assert.equal(raceFull[0]?.reason, 'ROOM_FULL');
+
+        // TST-CHAT-V2-21: Room B independently admits 5 seats while Room A is full (total 10 seats)
+        for (let i = 1; i <= CHAT_V2_ROOM_CAPACITY; i += 1) {
+          const resB = await seatModel.claimSeatAndFetchHistory({
+            roomId: roomBId,
+            username: `UserB${i}`,
+            socketId: `sock-b-${i}`,
+            seatId: crypto.randomUUID(),
+            rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+            historyLimit: CHAT_V2_HISTORY_LIMIT,
+          });
+          assert.equal(resB.ok, true);
+        }
+
+        // TST-CHAT-V2-19: Explicit leave in Room A frees 1 seat and allows 6th user in
+        const firstSeat = claimedSeats[0]!;
+        const released = await seatModel.releaseSeatExplicit({
+          roomId: roomAId,
+          seatId: firstSeat.seatId,
+          socketId: 'sock-a-1',
+          socketGeneration: firstSeat.socketGeneration,
+        });
+        assert.equal(released.released, true);
+        assert.equal(released.occupiedSeats, 4);
+
+        const sixthInA = await seatModel.claimSeatAndFetchHistory({
+          roomId: roomAId,
+          username: 'User6',
+          socketId: 'sock-a-6',
+          seatId: crypto.randomUUID(),
+          rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(sixthInA.ok, true);
+        assert.equal(sixthInA.room.occupiedSeats, 5);
       } finally {
         await env.cleanup();
       }
