@@ -425,7 +425,10 @@ export function createPostgresAdapterController(
       const channels = targets.map((t) =>
         formatChatV2SeatChannel(t.seatId, t.socketGeneration),
       );
-      v2Namespace.to(channels).emit('chat_v2:room:ended', payload);
+      const targetSocketIds = targets.map((t) => t.socketId);
+      // Emit directly to target socket IDs so concurrent pg_notify REMOTE_LEAVE on
+      // generation channels cannot overtake and suppress the room:ended notification.
+      v2Namespace.to(targetSocketIds).emit('chat_v2:room:ended', payload);
       v2Namespace.in(channels).socketsLeave(channels);
       for (const target of targets) {
         const localSocket = v2Namespace.sockets.get(target.socketId);

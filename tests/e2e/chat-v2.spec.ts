@@ -845,4 +845,66 @@ test.describe('TASK-CHAT-V2-C: Browser E2E room create, messaging, isolation, hi
       await server.close();
     }
   });
+
+  test('TST-CHAT-V2-17 / 19: admits 5 browser tabs, rejects 6th with ROOM_FULL, admits 6th after explicit leave', async ({
+    browser,
+  }) => {
+    const backend = new BrowserTestChatV2Backend();
+    const { server, baseUrl } = await startLocalV2Server(backend);
+
+    const contexts = await Promise.all(
+      Array.from({ length: 6 }, () => browser.newContext()),
+    );
+    const pages = await Promise.all(contexts.map((c) => c.newPage()));
+
+    try {
+      await pages[0]!.goto(`${baseUrl}/chat/v2/`);
+      await createRoomInUi(pages[0]!, 'Five Seat Room', 'FivePass123!');
+
+      for (let i = 0; i < 5; i += 1) {
+        if (i > 0) {
+          await pages[i]!.goto(`${baseUrl}/chat/v2/`);
+        }
+        await joinRoomInUi(
+          pages[i]!,
+          'Five Seat Room',
+          `User${i + 1}`,
+          'FivePass123!',
+        );
+      }
+      await expect(pages[0]!.locator('#chat-v2-occupancy')).toHaveText('5 / 5');
+
+      // 6th tab attempts join -> ROOM_FULL, 0 messages, send disabled
+      const sixth = pages[5]!;
+      await sixth.goto(`${baseUrl}/chat/v2/`);
+      const row = sixth
+        .locator('#chat-v2-room-list li')
+        .filter({ hasText: 'Five Seat Room' })
+        .first();
+      await row.locator('.chat-v2-room-join-button').click();
+      await sixth.locator('#chat-v2-join-username').fill('User6');
+      await sixth.locator('#chat-v2-join-password').fill('FivePass123!');
+      await sixth.locator('#chat-v2-join-submit-button').click();
+
+      await expect(sixth.locator('#chat-v2-connection-state')).toHaveText(
+        '満席',
+      );
+      await expect(sixth.locator('#chat-v2-send-button')).toBeDisabled();
+
+      // User1 explicitly leaves -> frees 1 seat -> User6 joins
+      await pages[0]!.locator('#chat-v2-leave-button').click();
+      await expect(pages[0]!.locator('#chat-v2-connection-state')).toHaveText(
+        '未入室',
+      );
+
+      await sixth.locator('#chat-v2-join-password').fill('FivePass123!');
+      await sixth.locator('#chat-v2-join-submit-button').click();
+      await expect(sixth.locator('#chat-v2-connection-state')).toHaveText(
+        '参加中',
+      );
+    } finally {
+      await Promise.all(contexts.map((c) => c.close()));
+      await server.close();
+    }
+  });
 });

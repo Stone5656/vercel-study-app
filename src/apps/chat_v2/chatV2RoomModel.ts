@@ -29,6 +29,10 @@ type ActiveRoomRow = {
 type SlotLockRow = {
   slot_no: number;
   room_id: string | null;
+};
+
+type RoomActivityRow = {
+  id: string;
   is_active: boolean;
 };
 
@@ -87,22 +91,17 @@ const LIST_ACTIVE_ROOMS_SQL = `
 
 const LOCK_ROOM_SLOTS_SQL = `
   SELECT
-    sl.slot_no,
-    sl.room_id,
-    (
-      r.id IS NOT NULL
-      AND r.ended_at IS NULL
-      AND r.expires_at > clock_timestamp()
-    ) AS is_active
-  FROM public.chat_v2_room_slots AS sl
-  LEFT JOIN public.chat_v2_rooms AS r
-    ON r.id = sl.room_id
-  ORDER BY sl.slot_no ASC
-  FOR UPDATE OF sl
+    slot_no,
+    room_id
+  FROM public.chat_v2_room_slots
+  ORDER BY slot_no ASC
+  FOR UPDATE
 `;
 
-const LOCK_ROOMS_BY_IDS_SQL = `
-  SELECT id
+const SELECT_ROOMS_ACTIVITY_FOR_UPDATE_SQL = `
+  SELECT
+    id,
+    (ended_at IS NULL AND expires_at > clock_timestamp()) AS is_active
   FROM public.chat_v2_rooms
   WHERE id = ANY($1::uuid[])
   ORDER BY id ASC
@@ -350,8 +349,28 @@ export function createChatV2RoomModel(
           throw new ChatV2DatabaseError();
         }
 
+        // Separate statement after locking chat_v2_room_slots ensures a fresh READ COMMITTED
+        // snapshot sees any newly committed chat_v2_rooms rows from concurrent transactions.
+        const assignedRoomIds = lockedSlots.rows
+          .map((row) => row.room_id)
+          .filter((id): id is string => id !== null)
+          .sort();
+
+        const activeRoomIdSet = new Set<string>();
+        if (assignedRoomIds.length > 0) {
+          const roomActivityRes = await client.query<RoomActivityRow>(
+            SELECT_ROOMS_ACTIVITY_FOR_UPDATE_SQL,
+            [assignedRoomIds],
+          );
+          for (const row of roomActivityRes.rows) {
+            if (row.is_active) {
+              activeRoomIdSet.add(row.id);
+            }
+          }
+        }
+
         const expiredSlots = lockedSlots.rows.filter(
-          (row) => row.room_id !== null && !row.is_active,
+          (row) => row.room_id !== null && !activeRoomIdSet.has(row.room_id),
         );
         if (expiredSlots.length > 0) {
           const expiredRoomIds = expiredSlots
@@ -361,14 +380,13 @@ export function createChatV2RoomModel(
           const expiredSlotNos = expiredSlots.map((row) => Number(row.slot_no));
 
           if (expiredRoomIds.length > 0) {
-            await client.query(LOCK_ROOMS_BY_IDS_SQL, [expiredRoomIds]);
             await client.query(CLEAR_SEATS_FOR_ROOMS_SQL, [expiredRoomIds]);
           }
           await client.query(CLEAR_SLOTS_SQL, [expiredSlotNos]);
         }
 
         const freeSlot = lockedSlots.rows.find(
-          (row) => row.room_id === null || !row.is_active,
+          (row) => row.room_id === null || !activeRoomIdSet.has(row.room_id),
         );
         if (!freeSlot) {
           await client.query('ROLLBACK');

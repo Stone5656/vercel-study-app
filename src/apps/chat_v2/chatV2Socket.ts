@@ -477,10 +477,7 @@ export function attachChatV2Socket(
         });
 
         if (outcome.seatInvalidated) {
-          await invalidateSocketSeat(
-            socket,
-            outcome.roomEnded ? validated.value.roomId : undefined,
-          );
+          await invalidateSocketSeat(socket);
         }
 
         if (socket.connected && !state.disconnected) {
@@ -528,10 +525,7 @@ export function attachChatV2Socket(
         });
 
         if (outcome.seatInvalidated) {
-          await invalidateSocketSeat(
-            socket,
-            outcome.roomEnded ? validated.value.roomId : undefined,
-          );
+          await invalidateSocketSeat(socket);
         }
 
         if (socket.connected && !state.disconnected) {
