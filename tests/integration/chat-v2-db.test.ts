@@ -456,5 +456,145 @@ describe(
         await env.cleanup();
       }
     });
+
+    it('TST-CHAT-V2-28 / 29 / 30 / 31: persists seat on disconnect, rotates token with 1-time grace, clears grace on ack, and manual end blocks all operations', async () => {
+      const env = await createTempDatabase();
+      try {
+        await env.pool.query(ddlV2Sql);
+        const roomModel = createChatV2RoomModel(() => env.pool);
+        const seatModel = createChatV2SeatModel(() => env.pool);
+        const messageModel = createChatV2MessageModel(() => env.pool);
+        const dummyHash =
+          'scrypt$131072$8$1$' + 'a'.repeat(32) + '$' + 'b'.repeat(64);
+
+        const created = await roomModel.createRoomWithinLimit({
+          name: 'Reconnect Room',
+          passwordHash: dummyHash,
+          durationMinutes: 15,
+        });
+        assert.equal(created.ok, true);
+        const roomId = created.room.id;
+
+        const t1Hash = crypto
+          .createHash('sha256')
+          .update('tok-1')
+          .digest('hex');
+        const t2Hash = crypto
+          .createHash('sha256')
+          .update('tok-2')
+          .digest('hex');
+        const t3Hash = crypto
+          .createHash('sha256')
+          .update('tok-3')
+          .digest('hex');
+        const t4Hash = crypto
+          .createHash('sha256')
+          .update('tok-4')
+          .digest('hex');
+
+        const claimed = await seatModel.claimSeatAndFetchHistory({
+          roomId,
+          username: 'Alice',
+          socketId: 'sock-1',
+          seatId: crypto.randomUUID(),
+          rejoinTokenHash: t1Hash,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(claimed.ok, true);
+
+        // Disconnect clears active_socket_id ONLY; seat remains occupied
+        const marked = await seatModel.markSocketDisconnected({
+          roomId,
+          seatId: claimed.seat.seatId,
+          socketId: 'sock-1',
+          socketGeneration: claimed.seat.socketGeneration,
+        });
+        assert.equal(marked, true);
+
+        const roomsWhileDisc = await roomModel.listActiveRooms();
+        assert.equal(roomsWhileDisc[0]?.occupiedSeats, 1);
+
+        // Rejoin with T1 -> rotates to T2, preserves T1 in 30s grace, reuses exact seat
+        const r1 = await seatModel.rejoinSeatAndFetchHistory({
+          roomId,
+          tokenHash: t1Hash,
+          newTokenHash: t2Hash,
+          socketId: 'sock-2',
+          graceSeconds: 30,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(r1.ok, true);
+        assert.equal(r1.seat.seatNo, claimed.seat.seatNo);
+        assert.equal(r1.seat.seatId, claimed.seat.seatId);
+        assert.equal(r1.usedPreviousTokenGrace, false);
+
+        // Ack-loss retry with T1 -> succeeds once via grace, reports supersededTarget sock-2, clears grace
+        const r2 = await seatModel.rejoinSeatAndFetchHistory({
+          roomId,
+          tokenHash: t1Hash,
+          newTokenHash: t3Hash,
+          socketId: 'sock-3',
+          graceSeconds: 30,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(r2.ok, true);
+        assert.equal(r2.usedPreviousTokenGrace, true);
+        assert.equal(r2.supersededTarget?.socketId, 'sock-2');
+
+        // Second replay of T1 fails INVALID_TOKEN
+        const rReplay = await seatModel.rejoinSeatAndFetchHistory({
+          roomId,
+          tokenHash: t1Hash,
+          newTokenHash: t4Hash,
+          socketId: 'sock-4',
+          graceSeconds: 30,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(rReplay.ok, false);
+        assert.equal(rReplay.reason, 'INVALID_TOKEN');
+
+        // Old generation sock-2 send is rejected NOT_JOINED
+        const staleSend = await messageModel.insertMessageWithValidation({
+          roomId,
+          seatId: r1.seat.seatId,
+          socketId: 'sock-2',
+          socketGeneration: r1.seat.socketGeneration,
+          comment: 'stale send',
+        });
+        assert.equal(staleSend.ok, false);
+        assert.equal(staleSend.reason, 'NOT_JOINED');
+
+        // Manual end clears slot + all 5 seats and returns active target sock-3
+        const ended = await roomModel.endRoomManually(roomId);
+        assert.equal(ended.ok, true);
+        assert.equal(ended.affectedTargets.length, 1);
+        assert.equal(ended.affectedTargets[0]?.socketId, 'sock-3');
+
+        // Subsequent rejoin, send, sync all return ROOM_ENDED; room excluded from active list
+        assert.equal((await roomModel.listActiveRooms()).length, 0);
+        const postEndRejoin = await seatModel.rejoinSeatAndFetchHistory({
+          roomId,
+          tokenHash: t3Hash,
+          newTokenHash: t4Hash,
+          socketId: 'sock-5',
+          graceSeconds: 30,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(postEndRejoin.ok, false);
+        assert.equal(postEndRejoin.reason, 'ROOM_ENDED');
+
+        const postEndSend = await messageModel.insertMessageWithValidation({
+          roomId,
+          seatId: r2.seat.seatId,
+          socketId: 'sock-3',
+          socketGeneration: r2.seat.socketGeneration,
+          comment: 'after end',
+        });
+        assert.equal(postEndSend.ok, false);
+        assert.equal(postEndSend.reason, 'ROOM_ENDED');
+      } finally {
+        await env.cleanup();
+      }
+    });
   },
 );

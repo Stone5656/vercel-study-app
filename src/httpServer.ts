@@ -451,7 +451,11 @@ export function createPostgresAdapterController(
         target.seatId,
         target.socketGeneration,
       );
-      v2Namespace.to(channel).emit('chat_v2:session:superseded', payload);
+      // Emit directly to target.socketId (always joined on connect across all processes)
+      // so even a sub-millisecond concurrent rejoin race delivers the superseded notice.
+      v2Namespace
+        .to(target.socketId)
+        .emit('chat_v2:session:superseded', payload);
       v2Namespace.in(channel).socketsLeave(channel);
 
       const timer = setTimeout(() => {

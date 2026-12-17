@@ -28,6 +28,7 @@ import {
 
 type ChatV2SocketState = {
   disconnected: boolean;
+  superseded: boolean;
   seat: ChatV2ActiveSeat | null;
   channel: string | null;
   queue: Promise<void>;
@@ -88,6 +89,7 @@ function getSocketState(socket: Socket): ChatV2SocketState {
   if (!data.chatV2State) {
     data.chatV2State = {
       disconnected: false,
+      superseded: false,
       seat: null,
       channel: null,
       queue: Promise.resolve(),
@@ -320,6 +322,7 @@ export function attachChatV2Socket(
           const localOld = activeSockets.get(outcome.supersededTarget.socketId);
           if (localOld) {
             const oldState = getSocketState(localOld);
+            oldState.superseded = true;
             oldState.seat = null;
             oldState.channel = null;
           }
@@ -329,13 +332,14 @@ export function attachChatV2Socket(
           );
         }
 
-        // If this socket disconnected mid-rejoin, keep the seat (only clear active_socket_id)
-        // so the 30s previous_rejoin_token_hash grace allows recovery on next attempt.
-        if (!socket.connected || state.disconnected) {
-          await sessionService.disconnectSocket({
-            seat: outcome.seat,
-            socketId: socket.id,
-          });
+        // If this socket was itself superseded or disconnected mid-rejoin, do not join the channel.
+        if (!socket.connected || state.disconnected || state.superseded) {
+          if (!state.superseded) {
+            await sessionService.disconnectSocket({
+              seat: outcome.seat,
+              socketId: socket.id,
+            });
+          }
           return;
         }
 

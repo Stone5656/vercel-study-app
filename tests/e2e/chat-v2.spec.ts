@@ -708,4 +708,141 @@ test.describe('TASK-CHAT-V2-C: Browser E2E room create, messaging, isolation, hi
       await server.close();
     }
   });
+
+  test('TST-CHAT-V2-28 / 29 / 32: disconnect preserves seat and disables send, reload & reconnect reuse same seat without duplicate listeners', async ({
+    browser,
+  }) => {
+    const backend = new BrowserTestChatV2Backend();
+    const { server, baseUrl } = await startLocalV2Server(backend);
+
+    const ctxA = await browser.newContext();
+    const ctxB = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+
+    try {
+      await pageA.goto(`${baseUrl}/chat/v2/`);
+      await createRoomInUi(pageA, 'Reconnect Room', 'ReconPass123!');
+      await joinRoomInUi(pageA, 'Reconnect Room', 'Alice', 'ReconPass123!');
+      await expect(pageA.locator('#chat-v2-current-room')).toContainText(
+        '席#1',
+      );
+
+      await pageB.goto(`${baseUrl}/chat/v2/`);
+      await joinRoomInUi(pageB, 'Reconnect Room', 'Bob', 'ReconPass123!');
+      await expect(pageB.locator('#chat-v2-occupancy')).toHaveText('2 / 5');
+
+      // Server-side transport drop for Alice -> auto-reconnects to exact same seat#1
+      const room = Array.from(backend.rooms.values())[0]!;
+      const aliceSeat = room.seats.find((s) => s.username === 'Alice')!;
+      const aliceSocketId = aliceSeat.activeSocketId!;
+      server.io.of(CHAT_V2_NAMESPACE).sockets.get(aliceSocketId)?.conn.close();
+
+      await pageB
+        .locator('#chat-v2-comment')
+        .fill('Posted during Alice reconnect');
+      await pageB.locator('#chat-v2-send-button').click();
+
+      await expect(pageA.locator('#chat-v2-connection-state')).toHaveText(
+        '参加中',
+      );
+      await expect(pageA.locator('#chat-v2-current-room')).toContainText(
+        '席#1',
+      );
+      await expect(pageA.locator('#chat-v2-occupancy')).toHaveText('2 / 5');
+      await expect(pageA.locator('#chat-v2-messages li')).toHaveCount(1);
+      await expect(
+        pageA.locator('#chat-v2-messages .chat-v2-message-comment').first(),
+      ).toHaveText('Posted during Alice reconnect');
+
+      // Reload tab A (sessionStorage persists!) -> still reuses exact same seat#1 (occupancy stays 2/5)
+      await pageA.reload();
+      await expect(pageA.locator('#chat-v2-connection-state')).toHaveText(
+        '参加中',
+      );
+      await expect(pageA.locator('#chat-v2-current-room')).toContainText(
+        '席#1',
+      );
+      await expect(pageA.locator('#chat-v2-occupancy')).toHaveText('2 / 5');
+
+      // New message from Bob arrives strictly once (no duplicate listeners)
+      await pageB.locator('#chat-v2-comment').fill('After reload single');
+      await pageB.locator('#chat-v2-send-button').click();
+      await expect(pageA.locator('#chat-v2-messages li')).toHaveCount(2);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+      await server.close();
+    }
+  });
+
+  test('TST-CHAT-V2-30 / 31: duplicated sessionStorage supersedes old tab without reconnect loop, and admin manual end kicks active tab', async ({
+    browser,
+  }) => {
+    const backend = new BrowserTestChatV2Backend();
+    const { server, baseUrl } = await startLocalV2Server(backend, {
+      CHAT_V2_ADMIN_TOKEN: 'e2e-admin-secret',
+    });
+
+    const ctx1 = await browser.newContext();
+    const ctx2 = await browser.newContext();
+    const page1 = await ctx1.newPage();
+    const page2 = await ctx2.newPage();
+
+    try {
+      await page1.goto(`${baseUrl}/chat/v2/`);
+      await createRoomInUi(page1, 'Admin Room', 'AdminPass123!');
+      await joinRoomInUi(page1, 'Admin Room', 'Alice', 'AdminPass123!');
+
+      // Clone sessionStorage from tab 1 into tab 2 (simulates browser tab duplication)
+      const clonedSession = await page1.evaluate(() =>
+        window.sessionStorage.getItem('chat_v2_session_v1'),
+      );
+      expect(clonedSession).toBeTruthy();
+
+      await page2.addInitScript((raw) => {
+        window.sessionStorage.setItem('chat_v2_session_v1', raw);
+      }, clonedSession!);
+      await page2.goto(`${baseUrl}/chat/v2/`);
+
+      // Tab 2 takes over seat#1; Tab 1 is superseded, sessionStorage cleared, send disabled
+      await expect(page2.locator('#chat-v2-connection-state')).toHaveText(
+        '参加中',
+      );
+      await expect(page2.locator('#chat-v2-current-room')).toContainText(
+        '席#1',
+      );
+      await expect(page1.locator('#chat-v2-connection-state')).toHaveText(
+        '未入室',
+      );
+      await expect(page1.locator('#chat-v2-send-button')).toBeDisabled();
+      const tab1SessionAfter = await page1.evaluate(() =>
+        window.sessionStorage.getItem('chat_v2_session_v1'),
+      );
+      expect(tab1SessionAfter).toBeNull();
+
+      // Admin ends the room via authorized HTTP API -> Tab 2 receives ROOM_ENDED and send disabled
+      const room = Array.from(backend.rooms.values())[0]!;
+      const endRes = await page2.request.post(
+        `${baseUrl}/api/chat/v2/admin/rooms/${room.id}/end`,
+        {
+          headers: { 'X-Chat-V2-Admin-Token': 'e2e-admin-secret' },
+        },
+      );
+      expect(endRes.status()).toBe(200);
+
+      await expect(page2.locator('#chat-v2-connection-state')).toHaveText(
+        'ルーム終了',
+      );
+      await expect(page2.locator('#chat-v2-send-button')).toBeDisabled();
+      const tab2SessionAfter = await page2.evaluate(() =>
+        window.sessionStorage.getItem('chat_v2_session_v1'),
+      );
+      expect(tab2SessionAfter).toBeNull();
+    } finally {
+      await ctx1.close();
+      await ctx2.close();
+      await server.close();
+    }
+  });
 });
