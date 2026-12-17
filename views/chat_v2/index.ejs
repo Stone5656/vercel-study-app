@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title><%= title %></title>
+    <link rel="stylesheet" href="/css/style.css" />
+    <link rel="stylesheet" href="/chat_v2/chat-v2.css" />
+  </head>
+  <body>
+    <main
+      id="chat-v2-app"
+      class="chat-v2-container"
+      data-chat-v2-enabled="<%= chatV2Enabled ? 'true' : 'false' %>"
+      data-max-rooms="<%= maxRooms %>"
+      data-capacity="<%= capacity %>"
+      data-max-room-name="<%= maxRoomNameLength %>"
+      data-min-password="<%= minPasswordLength %>"
+      data-max-password="<%= maxPasswordLength %>"
+      data-min-duration="<%= minDurationMinutes %>"
+      data-max-duration="<%= maxDurationMinutes %>"
+      data-max-username="<%= maxUsernameLength %>"
+      data-max-comment="<%= maxCommentLength %>"
+    >
+      <header class="chat-v2-header">
+        <div class="chat-v2-header-top">
+          <h1><%= title %></h1>
+          <nav aria-label="ナビゲーション" class="chat-v2-nav">
+            <a href="/">TOPへ戻る</a>
+            <a href="/chat">チャット V1</a>
+          </nav>
+        </div>
+        <div class="chat-v2-meta" aria-live="polite">
+          <span class="chat-v2-badge">
+            参加状態:
+            <strong id="chat-v2-connection-state"><%= chatV2Enabled ? '未入室' : '停止中' %></strong>
+          </span>
+          <span class="chat-v2-badge">
+            参加中ルーム:
+            <strong id="chat-v2-current-room">未参加</strong>
+          </span>
+          <span class="chat-v2-badge">
+            席状況:
+            <strong id="chat-v2-occupancy">- / <%= capacity %></strong>
+          </span>
+          <span class="chat-v2-badge">
+            終了予定:
+            <strong id="chat-v2-expires-at">-</strong>
+          </span>
+        </div>
+      </header>
+
+      <% if (!chatV2Enabled) { %>
+        <section
+          id="chat-v2-disabled-banner"
+          class="chat-v2-banner chat-v2-banner-error"
+          role="alert"
+        >
+          <p><%= disabledMessage %></p>
+        </section>
+      <% } else { %>
+        <section
+          id="chat-v2-status-banner"
+          class="chat-v2-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></section>
+
+        <section
+          id="chat-v2-degraded-banner"
+          class="chat-v2-banner chat-v2-banner-warning"
+          role="alert"
+          hidden
+        ></section>
+
+        <div class="chat-v2-grid">
+          <section class="chat-v2-panel" aria-labelledby="chat-v2-rooms-heading">
+            <div class="chat-v2-panel-header">
+              <h2 id="chat-v2-rooms-heading">
+                開催中ルーム一覧（最大<%= maxRooms %>部屋）
+              </h2>
+              <button id="chat-v2-refresh-rooms-button" type="button">
+                一覧を更新
+              </button>
+            </div>
+            <p id="chat-v2-rooms-summary" class="chat-v2-muted">
+              開催中のルームを読み込んでいます…
+            </p>
+            <ul id="chat-v2-room-list" class="chat-v2-room-list"></ul>
+          </section>
+
+          <section class="chat-v2-panel" aria-labelledby="chat-v2-create-heading">
+            <h2 id="chat-v2-create-heading">新規ルーム作成</h2>
+            <p class="chat-v2-muted">
+              作成後は自動で入室しません。一覧から対象ルームを選んでパスワードで入室してください。
+            </p>
+            <form id="chat-v2-create-form" class="chat-v2-form" novalidate>
+              <label for="chat-v2-create-name">
+                ルーム名（1〜<%= maxRoomNameLength %>文字）
+              </label>
+              <input
+                id="chat-v2-create-name"
+                name="name"
+                type="text"
+                maxlength="<%= maxRoomNameLength %>"
+                placeholder="例: TypeScript 勉強会"
+                required
+              />
+
+              <label for="chat-v2-create-password">
+                パスワード（<%= minPasswordLength %>〜<%= maxPasswordLength %>文字・前後空白不可）
+              </label>
+              <input
+                id="chat-v2-create-password"
+                name="password"
+                type="password"
+                minlength="<%= minPasswordLength %>"
+                maxlength="<%= maxPasswordLength %>"
+                autocomplete="new-password"
+                placeholder="8文字以上のパスワード"
+                required
+              />
+
+              <label for="chat-v2-create-duration">
+                維持時間（<%= minDurationMinutes %>〜<%= maxDurationMinutes %>分の整数）
+              </label>
+              <input
+                id="chat-v2-create-duration"
+                name="durationMinutes"
+                type="number"
+                min="<%= minDurationMinutes %>"
+                max="<%= maxDurationMinutes %>"
+                step="1"
+                value="15"
+                required
+              />
+
+              <button id="chat-v2-create-button" type="submit">
+                ルームを作成
+              </button>
+            </form>
+          </section>
+        </div>
+
+        <section
+          id="chat-v2-join-panel"
+          class="chat-v2-panel"
+          aria-labelledby="chat-v2-join-heading"
+          hidden
+        >
+          <div class="chat-v2-panel-header">
+            <h2 id="chat-v2-join-heading">ルームへ入室</h2>
+            <button id="chat-v2-join-cancel-button" type="button">
+              キャンセル
+            </button>
+          </div>
+          <p id="chat-v2-join-target-label" class="chat-v2-muted"></p>
+          <form id="chat-v2-join-form" class="chat-v2-form" novalidate>
+            <label for="chat-v2-join-username">
+              ユーザー名（1〜<%= maxUsernameLength %>文字）
+            </label>
+            <input
+              id="chat-v2-join-username"
+              name="username"
+              type="text"
+              maxlength="<%= maxUsernameLength %>"
+              autocomplete="nickname"
+              placeholder="表示名を入力"
+              required
+            />
+
+            <label for="chat-v2-join-password">
+              ルームパスワード
+            </label>
+            <input
+              id="chat-v2-join-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="パスワードを入力"
+              required
+            />
+
+            <div class="chat-v2-form-actions">
+              <button id="chat-v2-join-submit-button" type="submit">
+                入室する
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section
+          id="chat-v2-chat-panel"
+          class="chat-v2-panel"
+          aria-labelledby="chat-v2-history-heading"
+        >
+          <div class="chat-v2-panel-header">
+            <h2 id="chat-v2-history-heading">チャット履歴（最新20件）</h2>
+            <div class="chat-v2-chat-actions">
+              <button id="chat-v2-sync-button" type="button" disabled>
+                履歴を再取得
+              </button>
+              <button id="chat-v2-leave-button" type="button" hidden>
+                退室する
+              </button>
+            </div>
+          </div>
+
+          <p id="chat-v2-empty-message" class="chat-v2-empty">
+            ルームに入室すると最新の履歴が表示されます。
+          </p>
+          <ul id="chat-v2-messages" class="chat-v2-messages" aria-live="polite"></ul>
+
+          <form id="chat-v2-send-form" class="chat-v2-form" novalidate>
+            <label for="chat-v2-comment">
+              コメント（1〜<%= maxCommentLength %>文字）
+            </label>
+            <textarea
+              id="chat-v2-comment"
+              name="comment"
+              rows="3"
+              maxlength="<%= maxCommentLength %>"
+              placeholder="コメントを入力してください"
+              disabled
+            ></textarea>
+            <div class="chat-v2-send-actions">
+              <span id="chat-v2-delivery-note" class="chat-v2-delivery-note"></span>
+              <button id="chat-v2-send-button" type="submit" disabled>
+                送信
+              </button>
+            </div>
+          </form>
+        </section>
+      <% } %>
+    </main>
+
+    <% if (chatV2Enabled) { %>
+      <script src="/socket.io/socket.io.js"></script>
+      <script type="module" src="/chat_v2/main.js"></script>
+    <% } %>
+  </body>
+</html>

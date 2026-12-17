@@ -11,6 +11,8 @@ import {
   attachChatSocket,
   type ChatSocketHandle,
 } from './apps/chat/chatSocket.js';
+import { isChatV2Enabled } from './apps/chat_v2/chatV2Middleware.js';
+import type { ChatV2RoomService } from './apps/chat_v2/chatV2RoomService.js';
 import {
   CHAT_ADAPTER_TABLE_NAME,
   CHAT_MAX_PAYLOAD_BYTES,
@@ -35,7 +37,9 @@ export type AppHttpServerOptions = {
   app?: ReturnType<typeof createApp>;
   environment?: NodeJS.ProcessEnv;
   isChatEnabled?: () => boolean;
+  isChatV2Enabled?: () => boolean;
   chatModel?: ChatModel;
+  chatV2RoomService?: ChatV2RoomService;
   broadcaster?: ChatBroadcaster;
   adapterDatabaseUrl?: string;
   adapterChannelPrefix?: string;
@@ -317,10 +321,20 @@ export function createAppHttpServer(
   const environment = options.environment ?? process.env;
   const isEnabled =
     options.isChatEnabled ?? (() => isChatDemoEnabled(environment));
+  const isV2Enabled =
+    options.isChatV2Enabled ?? (() => isChatV2Enabled(environment));
   const expressApp =
     options.app ??
-    (options.isChatEnabled || options.environment
-      ? createApp({ isChatEnabled: isEnabled })
+    (options.isChatEnabled ||
+    options.isChatV2Enabled ||
+    options.chatV2RoomService ||
+    options.environment
+      ? createApp({
+          isChatEnabled: isEnabled,
+          isChatV2Enabled: isV2Enabled,
+          chatV2Environment: environment,
+          chatV2RoomService: options.chatV2RoomService,
+        })
       : defaultApp);
 
   const httpServer = createServer(expressApp);
@@ -338,7 +352,7 @@ export function createAppHttpServer(
   } else {
     const adapterUrl =
       options.adapterDatabaseUrl ?? environment.CHAT_ADAPTER_DATABASE_URL;
-    if (adapterUrl && isEnabled()) {
+    if (adapterUrl && (isEnabled() || isV2Enabled())) {
       adapterController = createPostgresAdapterController(io, adapterUrl, {
         channelPrefix: options.adapterChannelPrefix,
         onError: () => {
