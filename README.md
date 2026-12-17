@@ -146,3 +146,52 @@ env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=true PORT=3001 pnpm dev
 - Playwright ブラウザ E2E（チャット）: `pnpm exec playwright test tests/e2e/chat.spec.ts`（4件）
 - 使い捨て PostgreSQL 16 DDL/席管理・2プロセス Adapter 結合: `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-db.test.ts tests/integration/chat-multi-process.test.ts`（7件）
 - 利用者による実 Neon 手動確認（2026-12-16 報告・独立再検証なし）: ローカル2サーバー（ポート `3000`/`3001`）で画面表示・ポート間双方向投稿・送信者含む1件表示・再読み込み後の履歴表示・合計5人上限/6人目制限/1人退室後再入室・切断再接続後の履歴復元・Neon 1投稿1行保存・既存 TOP/TODO/AI 動作の成功報告あり。対象 Neon ブランチ/DB名・DDL事前照合ログ・実 Neon 障害系および保護済み Vercel Preview 試験（`TST-33` / `TST-34`）は未確認・BLOCKED です。詳細は [`docs/chat/06_test_results.md`](docs/chat/06_test_results.md) を参照してください。
+
+## リアルタイムチャット V2（複数ルーム・パスワード認証・永続席・既定停止）
+
+`/chat/v2/`（および `/chat/v2`）では、既存チャット V1（`/chat`・デフォルト namespace `/`）とは独立した API（`/api/chat/v2/*`）・Socket.IO namespace（`/chat-v2`）・V2 専用テーブルを用いて、複数ルームの作成・一覧・パスワード認証・維持時間制限（1〜60分整数）・各ルーム最大5席の永続席管理・同タブ再接続時の同席再利用を提供します。V1 を V2 の5部屋上限に数えず、Gemini / AI V1 / V2 とも一切連携しません。
+
+### 公開制御と必要な環境変数名
+
+チャット V2 は既定で停止（fail-closed）であり、**Production（`VERCEL_ENV=production`）では環境変数フラグに関わらず常に `503 DEMO_DISABLED` で停止**します。値を Git・ログ・ブラウザへ出さないでください。
+
+- `NODE_ENV`: ローカル有効化時は `development`
+- `CHAT_V2_DEMO_ENABLED`: ローカル有効化時は `true`（未設定・`false` は `503 DEMO_DISABLED`）
+- `VERCEL_ENV`: ローカル有効化時は**未設定**。保護済み Preview 検証時は `preview`（後述の2フラグと Origin 一致がすべて必須）
+- `CHAT_V2_PREVIEW_ENABLED` / `CHAT_V2_PREVIEW_PROTECTION_VERIFIED`: 保護済み Vercel Preview 限定の起動インターロック（認証の代替ではなく、Deployment Protection による未認証遮断の実測確認後のみ `true` にする）
+- `CHAT_V2_ALLOWED_ORIGINS`: 追加許可オリジン（カンマ区切り。Preview 時は `https://${VERCEL_URL}` または本変数のオリジン一致が必須）
+- `CHAT_V2_ADMIN_TOKEN`: 講師による検証用ルーム手動終了 API（`POST /api/chat/v2/admin/rooms/:roomId/end`、`X-Chat-V2-Admin-Token` ヘッダ）の認可トークン（未設定時は `503 ADMIN_DISABLED`）
+- `DATABASE_URL`: V2 専用5テーブル用 PostgreSQL 接続 URL（共有 `requirePool()` を利用）
+- `CHAT_ADAPTER_DATABASE_URL`: `@socket.io/postgres-adapter` 用の Direct / Session 対応 PostgreSQL 接続 URL（V1 停止・V2 のみ有効の構成でも共有 Adapter を初期化）
+
+### DDL 適用手順
+
+- `sql/chat_v2/060_create_chat_v2_tables.sql`: `chat_v2_rooms` / `chat_v2_room_slots`（固定5スロット `1..5`）/ `chat_v2_room_seats` / `chat_v2_messages` / `chat_v2_auth_attempts` を非破壊で作成・カタログ照合します。
+- `sql/chat/051_create_chat_adapter.sql`: 未適用の場合は Postgres Adapter 補助テーブル `chat_socket_io_attachments` も適用します。
+
+詳細は [`sql/README.md`](sql/README.md) の「リアルタイムチャット V2」セクションを確認し、対象 Neon ブランチ・DB 確認と事前カタログ照合のうえで手動実行してください。
+
+### ローカル起動コマンド（V1 停止・V2 のみ有効 / 複数サーバー）
+
+単一サーバー起動例（V1 停止・V2 有効）:
+
+```bash
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=false CHAT_V2_DEMO_ENABLED=true PORT=3000 pnpm dev
+```
+
+複数サーバー起動例（2プロセス + 共有 PostgreSQL / Postgres Adapter）:
+
+```bash
+# ターミナル 1
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=false CHAT_V2_DEMO_ENABLED=true PORT=3000 pnpm dev
+
+# ターミナル 2
+env -u VERCEL_ENV NODE_ENV=development CHAT_DEMO_ENABLED=false CHAT_V2_DEMO_ENABLED=true PORT=3001 pnpm dev
+```
+
+### 自動検証と未実施範囲
+
+- サーバー単体/結合・静的セキュリティ監査・回帰: `pnpm test`（既存118 + V2 18 = 136件 PASS）
+- Playwright ブラウザ E2E（チャット V2）: `pnpm exec playwright test tests/e2e/chat-v2.spec.ts`（5件 PASS）
+- 使い捨て PostgreSQL 16 DDL/トランザクション・独立2プロセス実 Adapter 結合: `TEST_POSTGRES_URL=<disposable-pg16> pnpm exec tsx --test tests/integration/chat-v2-db.test.ts tests/integration/chat-v2-multi-process.test.ts`（9件 PASS）
+- 実 Neon への DDL 適用・手動確認および保護済み Vercel Preview 実測（`TST-CHAT-V2-41` / `TST-CHAT-V2-42`）は**未実施（`NOT RUN`）**です。詳細な証跡と未実施区分は [`docs/chat_v2/04_test_results.md`](docs/chat_v2/04_test_results.md) を参照してください。

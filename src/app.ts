@@ -6,6 +6,8 @@ import path from 'node:path';
 import { createAiRouter } from './apps/ai/aiRouter.js';
 import { createAiV2Router } from './apps/ai/v2/aiV2Router.js';
 import { createChatRouter } from './apps/chat/chatRouter.js';
+import { createChatV2Router } from './apps/chat_v2/chatV2Router.js';
+import type { ChatV2RoomService } from './apps/chat_v2/chatV2RoomService.js';
 import { requirePool } from './db.js';
 import {
   createTodoRouter,
@@ -21,6 +23,9 @@ type Product = {
 
 export type CreateAppOptions = {
   isChatEnabled?: () => boolean;
+  isChatV2Enabled?: () => boolean;
+  chatV2Environment?: NodeJS.ProcessEnv;
+  chatV2RoomService?: ChatV2RoomService;
 };
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -28,6 +33,15 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // V2 must own its guard and 16 KiB parser before shared body parsers run.
   app.use(createAiV2Router());
+
+  // Chat V2 must own its fail-closed gate and 16 KiB JSON parser before shared express.json().
+  app.use(
+    createChatV2Router({
+      isEnabled: options.isChatV2Enabled,
+      environment: options.chatV2Environment,
+      roomService: options.chatV2RoomService,
+    }),
+  );
 
   app.use(
     express.urlencoded({
