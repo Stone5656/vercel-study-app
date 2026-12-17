@@ -52,6 +52,7 @@ export function createChatV2Router(options: ChatV2RouterOptions = {}): Router {
 
   router.post(
     '/api/chat/v2/admin/rooms/:roomId/end',
+    apiGate,
     adminGuard,
     chatV2JsonParser,
     chatV2JsonErrorHandler,

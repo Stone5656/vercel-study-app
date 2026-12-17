@@ -834,4 +834,74 @@ describe('TASK-CHAT-V2-D: Persistent seats, token rotation & ack-loss grace, sup
       await server.close();
     }
   });
+
+  it('TST-CHAT-V2-31 (Production & disabled gate): returns 503 DEMO_DISABLED on admin room end even with valid admin token and makes 0 DB calls', async () => {
+    const fastCrypto = createChatV2Crypto({ N: 1024, r: 8, p: 1 });
+    const hash = await fastCrypto.hashPassword('RoomPass123!');
+    const backend = new ReconnectTestBackend();
+    const room = backend.addRoom('Prod Gate Room', hash);
+
+    let endCalls = 0;
+    const baseRoomModel = backend.createRoomModel();
+    const trackedRoomModel: ChatV2RoomModel = {
+      ...baseRoomModel,
+      async endRoomManually(roomId: string) {
+        endCalls += 1;
+        return baseRoomModel.endRoomManually(roomId);
+      },
+    };
+
+    // Case 1: Production environment with valid admin token & all demo/preview flags set -> MUST return 503 DEMO_DISABLED
+    const prodServer = createAppHttpServer({
+      environment: {
+        NODE_ENV: 'production',
+        VERCEL_ENV: 'production',
+        CHAT_V2_DEMO_ENABLED: 'true',
+        CHAT_V2_PREVIEW_ENABLED: 'true',
+        CHAT_V2_PREVIEW_PROTECTION_VERIFIED: 'true',
+        CHAT_V2_ADMIN_TOKEN: 'valid-prod-admin-token',
+      },
+      chatV2RoomModel: trackedRoomModel,
+      chatV2SeatModel: backend.createSeatModel(),
+      chatV2MessageModel: backend.createMessageModel(),
+      chatV2Crypto: fastCrypto,
+    });
+    try {
+      const res = await request(prodServer.httpServer)
+        .post(`/api/chat/v2/admin/rooms/${room.id}/end`)
+        .set('X-Chat-V2-Admin-Token', 'valid-prod-admin-token')
+        .send({});
+      assert.equal(res.status, 503);
+      assert.equal(res.body.ok, false);
+      assert.equal(res.body.error.code, 'DEMO_DISABLED');
+    } finally {
+      await prodServer.close();
+    }
+
+    // Case 2: Local dev with V2 disabled & valid admin token -> MUST return 503 DEMO_DISABLED
+    const disabledServer = createAppHttpServer({
+      environment: {
+        NODE_ENV: 'development',
+        CHAT_V2_DEMO_ENABLED: 'false',
+        CHAT_V2_ADMIN_TOKEN: 'valid-local-admin-token',
+      },
+      chatV2RoomModel: trackedRoomModel,
+      chatV2SeatModel: backend.createSeatModel(),
+      chatV2MessageModel: backend.createMessageModel(),
+      chatV2Crypto: fastCrypto,
+    });
+    try {
+      const res = await request(disabledServer.httpServer)
+        .post(`/api/chat/v2/admin/rooms/${room.id}/end`)
+        .set('X-Chat-V2-Admin-Token', 'valid-local-admin-token')
+        .send({});
+      assert.equal(res.status, 503);
+      assert.equal(res.body.ok, false);
+      assert.equal(res.body.error.code, 'DEMO_DISABLED');
+    } finally {
+      await disabledServer.close();
+    }
+
+    assert.equal(endCalls, 0);
+  });
 });

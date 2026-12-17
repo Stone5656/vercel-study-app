@@ -562,8 +562,22 @@ export function createAppHttpServer(
 
   let adapterController: PostgresAdapterController | null = null;
 
+  const isMockedV1Only =
+    Boolean(options.broadcaster) &&
+    !options.chatV2Broadcaster &&
+    !options.isChatV2Enabled &&
+    !options.adapterDatabaseUrl;
+  const isMockedV2Only =
+    Boolean(options.chatV2Broadcaster) &&
+    !options.broadcaster &&
+    !options.isChatEnabled &&
+    !options.adapterDatabaseUrl;
+
   const adapterUrl =
-    options.adapterDatabaseUrl ?? environment.CHAT_ADAPTER_DATABASE_URL;
+    options.adapterDatabaseUrl ??
+    (isMockedV1Only || isMockedV2Only
+      ? undefined
+      : environment.CHAT_ADAPTER_DATABASE_URL);
   const v1NeedsAdapter = isEnabled() && !options.broadcaster;
   const v2NeedsAdapter = isV2Enabled() && !options.chatV2Broadcaster;
   const needAdapter = Boolean(adapterUrl) && (v1NeedsAdapter || v2NeedsAdapter);
