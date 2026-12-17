@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { Pool } from 'pg';
 
+import { createChatV2MessageModel } from '../../src/apps/chat_v2/chatV2MessageModel.js';
 import { createChatV2RoomModel } from '../../src/apps/chat_v2/chatV2RoomModel.js';
 import { createChatV2SeatModel } from '../../src/apps/chat_v2/chatV2SeatModel.js';
 import {
@@ -340,6 +341,117 @@ describe(
         });
         assert.equal(sixthInA.ok, true);
         assert.equal(sixthInA.room.occupiedSeats, 5);
+      } finally {
+        await env.cleanup();
+      }
+    });
+
+    it('TST-CHAT-V2-25: fetches newest 20 of 25 identical-timestamp messages in ascending BIGINT order, strictly isolated per room', async () => {
+      const env = await createTempDatabase();
+      try {
+        await env.pool.query(ddlV2Sql);
+        const roomModel = createChatV2RoomModel(() => env.pool);
+        const seatModel = createChatV2SeatModel(() => env.pool);
+        const messageModel = createChatV2MessageModel(() => env.pool);
+        const dummyHash =
+          'scrypt$131072$8$1$' + 'a'.repeat(32) + '$' + 'b'.repeat(64);
+
+        const rA = await roomModel.createRoomWithinLimit({
+          name: 'History Room A',
+          passwordHash: dummyHash,
+          durationMinutes: 15,
+        });
+        const rB = await roomModel.createRoomWithinLimit({
+          name: 'History Room B',
+          passwordHash: dummyHash,
+          durationMinutes: 15,
+        });
+        assert.equal(rA.ok, true);
+        assert.equal(rB.ok, true);
+
+        const sA = await seatModel.claimSeatAndFetchHistory({
+          roomId: rA.room.id,
+          username: 'Alice',
+          socketId: 'sock-a',
+          seatId: crypto.randomUUID(),
+          rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        const sB = await seatModel.claimSeatAndFetchHistory({
+          roomId: rB.room.id,
+          username: 'Bob',
+          socketId: 'sock-b',
+          seatId: crypto.randomUUID(),
+          rejoinTokenHash: crypto.randomBytes(32).toString('hex'),
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(sA.ok, true);
+        assert.equal(sB.ok, true);
+
+        // Insert 25 identical-timestamp messages into Room A and 5 into Room B
+        const sameTs = '2026-12-17T10:00:00.000Z';
+        for (let i = 1; i <= 25; i += 1) {
+          await env.pool.query(
+            `INSERT INTO public.chat_v2_messages (room_id, seat_id, username, comment, created_at)
+             VALUES ($1, $2, 'Alice', $3, $4::timestamptz)`,
+            [rA.room.id, sA.seat.seatId, `A-msg-${i}`, sameTs],
+          );
+        }
+        for (let i = 1; i <= 5; i += 1) {
+          await env.pool.query(
+            `INSERT INTO public.chat_v2_messages (room_id, seat_id, username, comment, created_at)
+             VALUES ($1, $2, 'Bob', $3, $4::timestamptz)`,
+            [rB.room.id, sB.seat.seatId, `B-msg-${i}`, sameTs],
+          );
+        }
+
+        const histA = await messageModel.fetchHistoryWithValidation({
+          roomId: rA.room.id,
+          seatId: sA.seat.seatId,
+          socketId: 'sock-a',
+          socketGeneration: sA.seat.socketGeneration,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(histA.ok, true);
+        assert.equal(histA.messages.length, 20);
+        assert.equal(histA.messages[0]?.comment, 'A-msg-6');
+        assert.equal(histA.messages[19]?.comment, 'A-msg-25');
+        assert.equal(
+          histA.messages.every((m) => m.roomId === rA.room.id),
+          true,
+        );
+        for (let i = 1; i < histA.messages.length; i += 1) {
+          assert.ok(
+            BigInt(histA.messages[i - 1]!.id) < BigInt(histA.messages[i]!.id),
+          );
+        }
+
+        // Room B only sees its own 5 messages
+        const histB = await messageModel.fetchHistoryWithValidation({
+          roomId: rB.room.id,
+          seatId: sB.seat.seatId,
+          socketId: 'sock-b',
+          socketGeneration: sB.seat.socketGeneration,
+          historyLimit: CHAT_V2_HISTORY_LIMIT,
+        });
+        assert.equal(histB.ok, true);
+        assert.equal(histB.messages.length, 5);
+        assert.equal(
+          histB.messages.every((m) => m.roomId === rB.room.id),
+          true,
+        );
+
+        // Insert via model verifies seat & room and returns only Room A active targets
+        const insA = await messageModel.insertMessageWithValidation({
+          roomId: rA.room.id,
+          seatId: sA.seat.seatId,
+          socketId: 'sock-a',
+          socketGeneration: sA.seat.socketGeneration,
+          comment: 'Live message in A',
+        });
+        assert.equal(insA.ok, true);
+        assert.equal(insA.recipientTargets.length, 1);
+        assert.equal(insA.recipientTargets[0]?.socketId, 'sock-a');
       } finally {
         await env.cleanup();
       }

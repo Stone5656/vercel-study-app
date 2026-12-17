@@ -12,6 +12,7 @@ import {
   type ChatSocketHandle,
 } from './apps/chat/chatSocket.js';
 import type { ChatV2Crypto } from './apps/chat_v2/chatV2Crypto.js';
+import { createChatV2MessageService } from './apps/chat_v2/chatV2MessageService.js';
 import { isChatV2Enabled } from './apps/chat_v2/chatV2Middleware.js';
 import {
   createChatV2RoomService,
@@ -29,6 +30,7 @@ import {
   type ChatV2DeliveryDegradedEvent,
   type ChatV2DeliveryStatus,
   type ChatV2LogEntry,
+  type ChatV2MessageModel,
   type ChatV2MessageNewEvent,
   type ChatV2RoomEndedEvent,
   type ChatV2RoomModel,
@@ -66,6 +68,7 @@ export type AppHttpServerOptions = {
   chatModel?: ChatModel;
   chatV2RoomModel?: ChatV2RoomModel;
   chatV2SeatModel?: ChatV2SeatModel;
+  chatV2MessageModel?: ChatV2MessageModel;
   chatV2Crypto?: ChatV2Crypto;
   chatV2RoomService?: ChatV2RoomService;
   chatV2MessageService?: ChatV2MessageServiceLike;
@@ -599,12 +602,21 @@ export function createAppHttpServer(
     onLog: options.onLog,
   });
 
+  const chatV2MessageService =
+    options.chatV2MessageService ??
+    createChatV2MessageService({
+      messageModel: options.chatV2MessageModel,
+      broadcaster: chatV2Broadcaster,
+      isEnabled: isV2Enabled,
+      onLog: options.onChatV2Log,
+    });
+
   const chatV2Socket = attachChatV2Socket(v2Namespace, {
     roomModel: options.chatV2RoomModel,
     seatModel: options.chatV2SeatModel,
     crypto: options.chatV2Crypto,
     broadcaster: chatV2Broadcaster,
-    messageService: options.chatV2MessageService,
+    messageService: chatV2MessageService,
     isEnabled: isV2Enabled,
     environment,
     authWindowSeconds: options.chatV2AuthWindowSeconds,
